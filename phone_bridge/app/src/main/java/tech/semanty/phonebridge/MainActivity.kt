@@ -18,6 +18,15 @@ class MainActivity : ComponentActivity() {
     private lateinit var tunnelId: EditText
     private lateinit var runtimeKey: EditText
     private lateinit var logView: TextView
+ private val refreshHandler = android.os.Handler(android.os.Looper.getMainLooper())
+ private val refreshLogs = object : Runnable {
+  override fun run() {
+   if (::logView.isInitialized) logView.text = prefs.getString("logs", "No logs yet.")
+   if (::status.isInitialized) status.text = prefs.getString("status", status.text.toString())
+   if (::power.isInitialized) power.text = if (prefs.getBoolean("enabled", false)) "STOP TUNNEL" else "START TUNNEL"
+   refreshHandler.postDelayed(this, 1000)
+  }
+ }
 
     private val folderPicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
         if (uri != null) {
