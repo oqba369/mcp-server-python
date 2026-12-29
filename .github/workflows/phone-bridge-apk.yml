@@ -1,4 +1,5 @@
 name: Samsung Phone Bridge APK
+# Rebuilds the phone app after UI and diagnostics changes.
 on:
   push:
     branches: [feature/samsung-phone-bridge]
