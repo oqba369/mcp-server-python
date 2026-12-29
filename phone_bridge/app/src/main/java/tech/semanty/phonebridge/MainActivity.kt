@@ -1,6 +1,8 @@
 package tech.semanty.phonebridge
 
 import androidx.activity.ComponentActivity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -37,11 +39,24 @@ class MainActivity : ComponentActivity() {
         power = Button(this).apply { text = if (prefs.getBoolean("enabled", false)) "STOP TUNNEL" else "START TUNNEL"; textSize = 20f }
         endpoint = TextView(this).apply { textSize = 14f; gravity = Gravity.CENTER; text = endpointText() }
         status = TextView(this).apply { text = prefs.getString("status", "Configure your Cloudflare tunnel, then start."); gravity = Gravity.CENTER; textSize = 14f }
+        val copyLogs = Button(this).apply { text = "COPY LOGS" }
+        val clearLogs = Button(this).apply { text = "CLEAR LOGS" }
         root.addView(title); root.addView(subtitle); root.addView(hostname); root.addView(tunnelToken); root.addView(bearer)
         root.addView(folder); root.addView(save); root.addView(power); root.addView(endpoint); root.addView(status)
+        root.addView(copyLogs); root.addView(clearLogs)
         setContentView(ScrollView(this).apply { addView(root) })
         folder.setOnClickListener { folderPicker.launch(null) }
         save.setOnClickListener { saveConfig(); status.text = "Configuration saved on this phone." }
+        copyLogs.setOnClickListener {
+            val logs = prefs.getString("logs", "") ?: ""
+            val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("Samsung Phone MCP logs", if (logs.isBlank()) "No logs recorded yet." else logs))
+            Toast.makeText(this, "Logs copied to clipboard", Toast.LENGTH_SHORT).show()
+        }
+        clearLogs.setOnClickListener {
+            prefs.edit().remove("logs").apply()
+            Toast.makeText(this, "Logs cleared", Toast.LENGTH_SHORT).show()
+        }
         power.setOnClickListener {
             if (prefs.getBoolean("enabled", false)) {
                 stopService(Intent(this, BridgeService::class.java))
