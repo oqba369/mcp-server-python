@@ -1,5 +1,4 @@
 name: Samsung Phone Bridge APK
-# Retry build after Kotlin source correction
 on:
   push:
     branches: [feature/samsung-phone-bridge]
@@ -10,6 +9,31 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch official Cloudflare ARM64 tunnel binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p phone_bridge/app/src/main/jniLibs/arm64-v8a
+          meta="$(curl -fsSL https://api.github.com/repos/cloudflare/cloudflared/releases/latest)"
+          url="$(echo "$meta" | jq -r '.assets[] | select(.name=="cloudflared-linux-arm64") | .browser_download_url')"
+          digest="$(echo "$meta" | jq -r '.assets[] | select(.name=="cloudflared-linux-arm64") | .digest // empty')"
+          test -n "$url" && test -n "$digest"
+          curl -fL "$url" -o /tmp/cloudflared
+          expected="${digest#sha256:}"
+          actual="$(sha256sum /tmp/cloudflared | awk '{print $1}')"
+          test "$actual" = "$expected"
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('/tmp/cloudflared')
+          b=p.read_bytes()
+          old=b'/etc/resolv.conf'
+          new=b'//proc/self/fd/0'
+          assert len(old)==len(new) and b.count(old)==1, f'Expected one resolver path; found {b.count(old)}'
+          p.write_bytes(b.replace(old,new))
+          PY
+          install -m 0755 /tmp/cloudflared phone_bridge/app/src/main/jniLibs/arm64-v8a/libcloudflared.so
+          file phone_bridge/app/src/main/jniLibs/arm64-v8a/libcloudflared.so
+          echo "Cloudflare official asset SHA-256 verified before Android resolver compatibility patch."
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: '17' }
       - uses: gradle/actions/setup-gradle@v4
