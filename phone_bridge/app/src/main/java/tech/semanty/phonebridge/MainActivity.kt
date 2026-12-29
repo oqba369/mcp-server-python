@@ -8,7 +8,7 @@ import android.widget.*
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 
-// OpenAI Secure MCP Tunnel Android app. Logs are retained locally and secrets are redacted.\n// Rebuild marker after Android SDK manager path fix.\nclass MainActivity : ComponentActivity() {
+// OpenAI Secure MCP Tunnel Android app. Logs are retained locally and secrets are redacted.\n// Rebuild marker after SDK license acceptance fix.\nclass MainActivity : ComponentActivity() {
  private val prefs by lazy { getSharedPreferences("bridge", MODE_PRIVATE) }
  private lateinit var status: TextView
  private lateinit var power: Button
