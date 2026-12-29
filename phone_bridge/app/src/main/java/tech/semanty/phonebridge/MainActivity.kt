@@ -26,7 +26,7 @@ class MainActivity : ComponentActivity() {
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(24, 28, 24, 28) }
         val title = TextView(this).apply { text = "SAMSUNG PHONE MCP"; textSize = 22f; gravity = Gravity.CENTER }
         val mode = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, listOf("Direct server", "Reverse tunnel (coming next)")) }
-        token = EditText(this).apply { hint = "Private bearer token (24+ characters)"; setText(prefs.getString("token", "")); singleLine = true }
+        token = EditText(this).apply { hint = "Private bearer token (24+ characters)"; setText(prefs.getString("token", "")); setSingleLine(true) }
         val folder = Button(this).apply { text = "Choose shared folder" }
         val save = Button(this).apply { text = "Save token" }
         power = Button(this).apply { text = if (prefs.getBoolean("enabled", false)) "TURN OFF" else "TURN ON"; textSize = 22f }
