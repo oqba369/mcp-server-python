@@ -10,13 +10,13 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.util.Base64
 
-class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD("127.0.0.1", port) {
+class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD(port) {
     private val prefs = context.getSharedPreferences("bridge", Context.MODE_PRIVATE)
     private val token get() = prefs.getString("token", "") ?: ""
 
     override fun serve(session: IHTTPSession): Response {
         if (session.uri != "/mcp") return response(Response.Status.NOT_FOUND, "Not found")
-        if (token.length < 24 || session.headers["authorization"] != "bearer $token") return response(Response.Status.UNAUTHORIZED, "Unauthorized")
+        if (token.length < 24 || session.headers["authorization"]?.lowercase() != "bearer ${token.lowercase()}") return response(Response.Status.UNAUTHORIZED, "Unauthorized")
         if (session.method != Method.POST) return response(Response.Status.METHOD_NOT_ALLOWED, "Use POST")
         return try {
             val body = HashMap<String, String>(); session.parseBody(body)
