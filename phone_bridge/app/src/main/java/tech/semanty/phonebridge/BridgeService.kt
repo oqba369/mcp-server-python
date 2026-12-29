@@ -42,13 +42,13 @@ class BridgeService : Service() {
   val pb=ProcessBuilder(
    binary.absolutePath, "run",
    "--control-plane.tunnel-id", id,
-   "--control-plane.api-key", key,
    "--mcp.server-url", "http://127.0.0.1:8765/mcp",
    "--health.listen-addr", "127.0.0.1:8080",
    "--log.level", "info",
    "--log.format", "json"
   ).redirectErrorStream(true)
   pb.environment().apply {
+   put("CONTROL_PLANE_API_KEY", key)
    put("HOME", filesDir.absolutePath)
    put("TMPDIR", cacheDir.absolutePath)
   }
