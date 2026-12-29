@@ -10,7 +10,5 @@ services:
     envVars:
       - key: MCP_API_TOKEN
         generateValue: true
-      - key: PHONE_BRIDGE_TOKEN
-        generateValue: true
       - key: PORT
         value: "10000"
