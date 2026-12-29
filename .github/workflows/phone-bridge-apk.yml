@@ -14,9 +14,15 @@ jobs:
    - uses: actions/setup-go@v5
      with: { go-version: '1.27.5' }
    - name: Install Android NDK
+     shell: bash
      run: |
-      yes | sdkmanager --licenses >/dev/null
-      sdkmanager "ndk;27.2.12479018"
+      set -euo pipefail
+      SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+      SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort | tail -n 1)"
+      test -x "$SDKMANAGER"
+      yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null
+      "$SDKMANAGER" --sdk_root="$SDK_ROOT" "ndk;27.2.12479018"
+      echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
    - name: Build official OpenAI tunnel runtime for Android ARM64
      shell: bash
      run: |
