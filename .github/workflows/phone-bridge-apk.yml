@@ -13,6 +13,7 @@ jobs:
      with: { distribution: temurin, java-version: '17' }
    - uses: actions/setup-go@v5
      with: { go-version: '1.27.5' }
+   - uses: android-actions/setup-android@v3
    - name: Install Android NDK
      shell: bash
      run: |
