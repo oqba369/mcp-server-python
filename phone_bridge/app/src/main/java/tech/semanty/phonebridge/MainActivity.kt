@@ -1,5 +1,5 @@
 package tech.semanty.phonebridge
-import android.app.Activity
+import androidx.activity.ComponentActivity
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -8,7 +8,7 @@ import android.widget.*
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 
-class MainActivity : Activity() {
+class MainActivity : ComponentActivity() {
  private val prefs by lazy { getSharedPreferences("bridge", MODE_PRIVATE) }
  private lateinit var status: TextView
  private lateinit var power: Button
