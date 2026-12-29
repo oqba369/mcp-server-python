@@ -18,9 +18,11 @@ class BridgeService : Service() {
 
     private fun log(message: String) {
         val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
-        val clean = message
-            .replace(prefs.getString("tunnel_token", "") ?: "", "[tunnel-token-redacted]")
-            .replace(prefs.getString("token", "") ?: "", "[bearer-token-redacted]")
+        val tunnelSecret = prefs.getString("tunnel_token", "") ?: ""
+        val bearerSecret = prefs.getString("token", "") ?: ""
+        var clean = message
+        if (tunnelSecret.isNotEmpty()) clean = clean.replace(tunnelSecret, "[tunnel-token-redacted]")
+        if (bearerSecret.isNotEmpty()) clean = clean.replace(bearerSecret, "[bearer-token-redacted]")
         synchronized(this) {
             val old = prefs.getString("logs", "") ?: ""
             val updated = (old + "[$stamp] $clean\\n").takeLast(60_000)
