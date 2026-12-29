@@ -1435,13 +1435,6 @@ def research_tooling_status() -> dict:
     }
 
 
-# Add the outbound Android phone connection without replacing existing MCP routes.
-from phone_bridge import install_phone_bridge as _install_phone_bridge
-
-def create_app():
-    return _install_phone_bridge()
-
-
 if __name__ == "__main__":
     import uvicorn
 
