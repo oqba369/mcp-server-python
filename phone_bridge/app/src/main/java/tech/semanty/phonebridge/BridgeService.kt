@@ -44,7 +44,7 @@ class BridgeService : Service() {
         } catch (_: Exception) { emptyList() }
         val dnsServers = if (dns.isEmpty()) listOf("1.1.1.1", "8.8.8.8") else dns
         val resolv = File(filesDir, "cloudflared-resolv.conf")
-        resolv.writeText(dnsServers.joinToString("\\n") { "nameserver $it" } + "\\n")
+        resolv.writeText(dnsServers.joinToString("\n") { "nameserver $it" } + "\n")
         val pb = ProcessBuilder(binary.absolutePath, "tunnel", "--no-autoupdate", "--edge-ip-version", "4", "--protocol", "http2", "run")
             .redirectErrorStream(true).redirectInput(resolv)
         pb.environment().apply {
