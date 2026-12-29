@@ -35,18 +35,33 @@ class MainActivity : ComponentActivity() {
         tunnelToken = EditText(this).apply { hint = "Cloudflare Tunnel token"; setText(prefs.getString("tunnel_token", "")); setSingleLine(true) }
         bearer = EditText(this).apply { hint = "MCP bearer token (24+ characters)"; setText(prefs.getString("token", "")); setSingleLine(true) }
         val folder = Button(this).apply { text = "Choose shared folder" }
-        val save = Button(this).apply { text = "Save configuration" }
+        val save = Button(this).apply { text = "SAVE CONFIGURATION" }
+        val useSaved = Button(this).apply { text = "USE SAVED CONFIGURATION" }
         power = Button(this).apply { text = if (prefs.getBoolean("enabled", false)) "STOP TUNNEL" else "START TUNNEL"; textSize = 20f }
         endpoint = TextView(this).apply { textSize = 14f; gravity = Gravity.CENTER; text = endpointText() }
         status = TextView(this).apply { text = prefs.getString("status", "Configure your Cloudflare tunnel, then start."); gravity = Gravity.CENTER; textSize = 14f }
         val copyLogs = Button(this).apply { text = "COPY LOGS" }
         val clearLogs = Button(this).apply { text = "CLEAR LOGS" }
         root.addView(title); root.addView(subtitle); root.addView(hostname); root.addView(tunnelToken); root.addView(bearer)
-        root.addView(folder); root.addView(save); root.addView(power); root.addView(endpoint); root.addView(status)
+        root.addView(folder); root.addView(save); root.addView(useSaved); root.addView(power); root.addView(endpoint); root.addView(status)
         root.addView(copyLogs); root.addView(clearLogs)
         setContentView(ScrollView(this).apply { addView(root) })
         folder.setOnClickListener { folderPicker.launch(null) }
         save.setOnClickListener { saveConfig(); status.text = "Configuration saved on this phone." }
+        useSaved.setOnClickListener {
+            val savedHost = prefs.getString("hostname", null)
+            val savedTunnel = prefs.getString("tunnel_token", null)
+            val savedBearer = prefs.getString("token", null)
+            if (savedHost.isNullOrBlank() || savedTunnel.isNullOrBlank() || savedBearer.isNullOrBlank()) {
+                status.text = "No complete saved configuration yet. Fill the fields and tap SAVE CONFIGURATION."
+            } else {
+                hostname.setText(savedHost)
+                tunnelToken.setText(savedTunnel)
+                bearer.setText(savedBearer)
+                endpoint.text = endpointText()
+                status.text = "Saved configuration loaded. Tap START TUNNEL when ready."
+            }
+        }
         copyLogs.setOnClickListener {
             val logs = prefs.getString("logs", "") ?: ""
             val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
