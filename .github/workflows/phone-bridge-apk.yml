@@ -21,7 +21,7 @@ jobs:
       SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
       SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort | tail -n 1)"
       test -x "$SDKMANAGER"
-      yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null
+      yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
       "$SDKMANAGER" --sdk_root="$SDK_ROOT" "ndk;27.2.12479018"
       echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
    - name: Build official OpenAI tunnel runtime for Android ARM64
