@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import fi.iki.elonen.NanoHTTPD
 
 class BridgeService : Service() {
     private var server: PhoneMcpServer? = null
