@@ -1,4 +1,4 @@
-name: Phone MCP - OpenAI Secure Tunnel APK
+name: Phone MCP - OpenAI Secure Tunnel APK # key passed via environment
 on:
  push:
   branches: [feature/openai-secure-mcp-tunnel-android]
