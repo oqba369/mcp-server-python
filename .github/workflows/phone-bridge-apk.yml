@@ -1,4 +1,5 @@
 name: Samsung Phone Bridge APK
+# Retry build after Kotlin source correction
 on:
   push:
     branches: [feature/samsung-phone-bridge]
