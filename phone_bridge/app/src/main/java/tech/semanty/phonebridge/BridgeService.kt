@@ -7,11 +7,26 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import fi.iki.elonen.NanoHTTPD
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class BridgeService : Service() {
     private var server: PhoneMcpServer? = null
     private var tunnel: Process? = null
     private val prefs by lazy { getSharedPreferences("bridge", MODE_PRIVATE) }
+
+    private fun log(message: String) {
+        val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+        val clean = message
+            .replace(prefs.getString("tunnel_token", "") ?: "", "[tunnel-token-redacted]")
+            .replace(prefs.getString("token", "") ?: "", "[bearer-token-redacted]")
+        synchronized(this) {
+            val old = prefs.getString("logs", "") ?: ""
+            val updated = (old + "[$stamp] $clean\\n").takeLast(60_000)
+            prefs.edit().putString("logs", updated).apply()
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -24,10 +39,13 @@ class BridgeService : Service() {
             .setContentText("Reverse tunnel service is running")
             .setOngoing(true).build()
         startForeground(7, notification)
+        log("Bridge service starting.")
         try {
             server = PhoneMcpServer(this).also { it.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false) }
+            log("Local MCP server listening on port 8765.")
             startCloudflareTunnel()
         } catch (e: Exception) {
+            log("Startup failed: ${e.message ?: e.javaClass.simpleName}")
             prefs.edit().putString("status", "Startup failed: ${e.message}").putBoolean("enabled", false).apply()
             stopSelf()
         }
@@ -38,13 +56,15 @@ class BridgeService : Service() {
         require(token.isNotBlank()) { "Cloudflare tunnel token is missing" }
         val binary = File(applicationInfo.nativeLibraryDir, "libcloudflared.so")
         require(binary.isFile && binary.canExecute()) { "Cloudflare tunnel binary is missing or not executable in this APK" }
+        log("Starting cloudflared from ${binary.absolutePath}.")
         val dns = try {
             val cm = getSystemService(android.net.ConnectivityManager::class.java)
             cm?.getLinkProperties(cm.activeNetwork)?.dnsServers?.mapNotNull { it.hostAddress }?.distinct().orEmpty()
         } catch (_: Exception) { emptyList() }
         val dnsServers = if (dns.isEmpty()) listOf("1.1.1.1", "8.8.8.8") else dns
         val resolv = File(filesDir, "cloudflared-resolv.conf")
-        resolv.writeText(dnsServers.joinToString("\n") { "nameserver $it" } + "\n")
+        resolv.writeText(dnsServers.joinToString("\\n") { "nameserver $it" } + "\\n")
+        log("DNS servers configured: ${dnsServers.joinToString(", ")}.")
         val pb = ProcessBuilder(binary.absolutePath, "tunnel", "--no-autoupdate", "--edge-ip-version", "4", "--protocol", "http2", "run")
             .redirectErrorStream(true).redirectInput(resolv)
         pb.environment().apply {
@@ -55,9 +75,11 @@ class BridgeService : Service() {
             put("SSL_CERT_DIR", "/system/etc/security/cacerts")
         }
         tunnel = pb.start()
+        log("cloudflared process started (PID ${tunnel?.let { "available" } ?: "unknown"}).")
         Thread({
             try {
                 tunnel?.inputStream?.bufferedReader()?.forEachLine { line ->
+                    log("cloudflared: $line")
                     val safe = line.replace(token, "[redacted]")
                     if (safe.contains("Registered tunnel connection") || safe.contains("Connection registered")) {
                         prefs.edit().putString("status", "Cloudflare tunnel connected. Public MCP: https://${prefs.getString("hostname", "")}/mcp").apply()
@@ -65,11 +87,17 @@ class BridgeService : Service() {
                         prefs.edit().putString("status", "Tunnel: $safe").apply()
                     }
                 }
-            } catch (_: Exception) { }
+                val exit = tunnel?.waitFor()
+                log("cloudflared process exited with code ${exit ?: "unknown"}.")
+                prefs.edit().putString("status", "Cloudflare tunnel stopped (exit ${exit ?: "unknown"}).").putBoolean("enabled", false).apply()
+            } catch (e: Exception) {
+                log("Error reading cloudflared output: ${e.message ?: e.javaClass.simpleName}")
+            }
         }, "cloudflared-log").start()
     }
 
     override fun onDestroy() {
+        log("Bridge service stopping.")
         try { tunnel?.destroy(); if (tunnel?.isAlive == true) tunnel?.destroyForcibly() } catch (_: Exception) { }
         tunnel = null
         server?.stop(); server = null
