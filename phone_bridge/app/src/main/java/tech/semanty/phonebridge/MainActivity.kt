@@ -62,12 +62,20 @@ class MainActivity : ComponentActivity() {
         root.addView(TextView(this).apply { text = "ROOT ACCESS (MAGISK)"; textSize = 17f })
         rootStatus = TextView(this).apply { text = "Root access not checked."; gravity = Gravity.CENTER }
         val rootCheck = Button(this).apply { text = "REQUEST / CHECK MAGISK ACCESS" }
+        val remoteRoot = Switch(this).apply {
+            text = "ALLOW REMOTE ROOT DIAGNOSTICS AND SCREENSHOTS"
+            isChecked = prefs.getBoolean("remote_root_tools_enabled", false)
+            setOnCheckedChangeListener { _, enabled ->
+                prefs.edit().putBoolean("remote_root_tools_enabled", enabled).apply()
+                appendLog("Remote root diagnostics " + if (enabled) "enabled" else "disabled")
+            }
+        }
         val rootCommands = Spinner(this).apply {
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
                 listOf("Check root identity", "Device details", "Storage usage", "Network interfaces", "Battery status"))
         }
         val runRoot = Button(this).apply { text = "RUN SELECTED ROOT DIAGNOSTIC" }
-        root.addView(rootStatus); root.addView(rootCheck); root.addView(rootCommands); root.addView(runRoot)
+        root.addView(rootStatus); root.addView(rootCheck); root.addView(remoteRoot); root.addView(rootCommands); root.addView(runRoot)
 
         root.addView(TextView(this).apply { text = "LOGS"; textSize = 17f })
         logView = TextView(this).apply {
