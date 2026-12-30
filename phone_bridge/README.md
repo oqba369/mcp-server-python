@@ -17,7 +17,17 @@ The Android phone hosts the MCP server locally and exposes it through the existi
 3. Save configuration and start the tunnel.
 4. Add the MCP URL above in a client that supports remote MCP OAuth.
 
-The tools are read-only: phone status, list shared-folder files, read text files, and read a file as base64 (5 MB maximum). No arbitrary shell, file-write, or silent screenshot capture.
+## Phone control tools and permissions
+
+The bridge exposes phone status, shared-folder browsing and reads, screenshots, limited app-user and Magisk read-only diagnostics, recent logcat, accessibility UI tree inspection, taps, swipes, focused-field text entry, navigation actions, app launching, and file push into the selected shared folder (2 MB maximum).
+
+Remote capabilities are OFF by default and independently controlled in the app:
+- Remote root diagnostics and screenshots require the Magisk permission prompt and the root-tools switch.
+- Remote screen interaction requires the remote-interaction switch and enabling Phone MCP in Android Accessibility settings.
+- Remote file writes require a separate switch and are restricted to the folder selected through Android's folder picker.
+- Shell commands are allowlisted read-only diagnostics; arbitrary shell scripts and destructive commands are not exposed.
+
+Remote actions are recorded in the local app log. Keep the phone unlocked for accessibility actions. Android may restrict logcat visibility depending on OS version.
 
 ## Build
 GitHub Actions builds the ARM64 Cloudflare runtime and debug APK; the artifact is retained for 14 days.
