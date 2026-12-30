@@ -344,9 +344,12 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
         return parsed
     }
     private fun form(session: IHTTPSession): Map<String, String> {
-        val map = HashMap<String, String>()
-        session.parseBody(map)
-        val raw = map["postData"] ?: ""
+        // NanoHTTPD parses application/x-www-form-urlencoded fields directly into
+        // session.parameters on some request paths instead of exposing postData.
+        // Read both representations so OAuth token exchanges work consistently.
+        val bodyFiles = HashMap<String, String>()
+        session.parseBody(bodyFiles)
+        val raw = bodyFiles["postData"].orEmpty()
         val result = linkedMapOf<String, String>()
         raw.split("&").filter { it.isNotEmpty() }.forEach { item ->
             val pair = item.split("=", limit = 2)
@@ -355,7 +358,16 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
             if (result.containsKey(key)) throw OAuthFailure("invalid_request", "Duplicate form field: $key")
             result[key] = value
         }
-        appendLog("FORM parsed contentType=${session.headers["content-type"] ?: "absent"} rawChars=${raw.length} fields=${result.keys.sorted().joinToString(",")} (values withheld)")
+        session.parameters.forEach { (key, values) ->
+            if (values.size != 1) throw OAuthFailure("invalid_request", "Duplicate form field: $key")
+            val value = values.first()
+            val existing = result[key]
+            if (existing != null && existing != value) {
+                throw OAuthFailure("invalid_request", "Conflicting form field: $key")
+            }
+            if (existing == null) result[key] = value
+        }
+        appendLog("FORM parsed contentType=${session.headers["content-type"] ?: "absent"} rawChars=${raw.length} parameterKeys=${session.parameters.keys.sorted().joinToString(",")} fields=${result.keys.sorted().joinToString(",")} (values withheld)")
         return result
     }
     private fun one(p: Map<String, List<String>>, key: String) = p[key]?.firstOrNull() ?: throw IllegalArgumentException("Missing $key")
