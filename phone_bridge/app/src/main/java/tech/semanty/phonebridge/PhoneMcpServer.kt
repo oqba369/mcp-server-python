@@ -90,6 +90,22 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
         }
     }
 
+    // Accept equivalent origin-root and MCP endpoint URLs, including a trailing slash.
+    // Tokens are still always bound to the canonical MCP resource URI.
+    private fun isThisMcpResource(value: String): Boolean {
+        return try {
+            val uri = Uri.parse(value)
+            val path = uri.path.orEmpty().trimEnd('/')
+            uri.scheme == "https" &&
+                uri.host.equals("mcp.semanty.tech", ignoreCase = true) &&
+                (uri.port == -1 || uri.port == 443) &&
+                (path.isEmpty() || path == "/mcp") &&
+                uri.query == null && uri.fragment == null
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun protectedMetadata() = JSONObject()
         .put("resource", resource)
         .put("authorization_servers", JSONArray().put(issuer))
@@ -134,7 +150,7 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
         require(one(p, "code_challenge_method") == "S256") { "PKCE S256 is required" }
         val state = one(p, "state")
         val requestedResource = p["resource"]?.firstOrNull() ?: resource
-        require(requestedResource == resource) { "Resource does not match this MCP server" }
+        require(isThisMcpResource(requestedResource)) { "Resource does not match this MCP server" }
         val scope = p["scope"]?.firstOrNull()?.split(" ")?.filter { it == "mcp" }?.joinToString(" ") ?: "mcp"
         val requestId = randomToken(24)
         requests[requestId] = AuthRequest(clientId, redirect, state, challenge, scope.ifBlank { "mcp" }, requestedResource)
