@@ -83,7 +83,7 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
         val contentType = session.headers["content-type"] ?: "absent"
         val contentLength = session.headers["content-length"] ?: "unknown"
         val hasAuthorization = !session.headers["authorization"].isNullOrBlank()
-        appendLog("REQ#$requestId START $method $path contentType=$contentType contentLength=$contentLength auth=${if (hasAuthorization) "present" else "absent"}")
+        appendLog("REQ#$requestId START $method $path contentType=$contentType contentLength=$contentLength queryKeys=${session.parameters.keys.sorted().joinToString(",")} auth=${if (hasAuthorization) "present" else "absent"}")
         return try {
             val result = when {
                 session.method == Method.OPTIONS -> response(Response.Status.NO_CONTENT, "")
@@ -300,7 +300,15 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
         val auth = session.headers["authorization"] ?: ""
         val token = auth.removePrefix("Bearer ").takeIf { auth.startsWith("Bearer ") }
         val access = token?.let { tokens[it] }
-        if (access == null || access.expires < System.currentTimeMillis() / 1000 || access.resource != resource) {
+        val authFailure = when {
+            token == null -> "missing_or_malformed_bearer_header"
+            access == null -> "unknown_or_revoked_access_token"
+            access.expires < System.currentTimeMillis() / 1000 -> "access_token_expired"
+            access.resource != resource -> "resource_binding_mismatch"
+            else -> null
+        }
+        if (authFailure != null) {
+            appendLog("MCP AUTH REJECTED reason=$authFailure")
             return json(Response.Status.UNAUTHORIZED, JSONObject().put("error", "unauthorized")).apply {
                 addHeader("WWW-Authenticate", """Bearer resource_metadata="$issuer/.well-known/oauth-protected-resource/mcp", scope="mcp"""")
             }
@@ -318,7 +326,8 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
             "tools/call" -> callTool(p.optString("name"), p.optJSONObject("arguments") ?: JSONObject())
             else -> return rpcError(id, -32601, "Method not found: $method")
         }
-        appendLog("MCP JSON-RPC success method=$method id=$id")
+        val resultSummary = if (method == "tools/list") " toolCount=${result.optJSONArray("tools")?.length() ?: 0}" else ""
+        appendLog("MCP JSON-RPC success method=$method id=$id$resultSummary")
         return json(Response.Status.OK, JSONObject().put("jsonrpc", "2.0").put("id", id).put("result", result)).apply {
             addHeader("MCP-Protocol-Version", "2025-03-26")
             addHeader("Cache-Control", "no-store")
@@ -328,7 +337,10 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
     private fun body(session: IHTTPSession): JSONObject {
         val map = HashMap<String, String>()
         session.parseBody(map)
-        return JSONObject(map["postData"] ?: "{}")
+        val raw = map["postData"] ?: "{}"
+        val parsed = JSONObject(raw)
+        appendLog("JSON body parsed contentType=${session.headers["content-type"] ?: "absent"} chars=${raw.length} topLevelKeys=${parsed.keys().asSequence().toList().sorted().joinToString(",")} (values withheld)")
+        return parsed
     }
     private fun form(session: IHTTPSession): Map<String, String> {
         val map = HashMap<String, String>()
