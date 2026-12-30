@@ -122,7 +122,7 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
     }
 
     private fun safeForLog(value: String): String = value
-        .replace(Regex("(?i)(access_token|refresh_token|client_secret|code_verifier|authorization_code|code)=([^&\\s]+)"), "$1=[redacted]")
+        .replace(Regex("(?i)(access_token|refresh_token|client_secret|code_verifier|authorization_code|code)=([^&\\s]+)"), "\$1=[redacted]")
         .replace(Regex("(?i)Bearer\\s+[^\\s]+"), "Bearer [redacted]")
         .take(500)
 
