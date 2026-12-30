@@ -435,13 +435,13 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
             "phone_tap" -> {
                 requireRemoteUiEnabled()
                 val x=args.getDouble("x").toFloat(); val y=args.getDouble("y").toFloat()
-                check(x>=0 && y>=0 && x<resources.displayMetrics.widthPixels && y<resources.displayMetrics.heightPixels) { "Tap coordinates outside screen." }
+                check(x>=0 && y>=0 && x<context.resources.displayMetrics.widthPixels && y<context.resources.displayMetrics.heightPixels) { "Tap coordinates outside screen." }
                 JSONObject().put("success",accessibilityService().tap(x,y))
             }
             "phone_swipe" -> {
                 val x1=args.getDouble("x1").toFloat(); val y1=args.getDouble("y1").toFloat()
                 val x2=args.getDouble("x2").toFloat(); val y2=args.getDouble("y2").toFloat()
-                val w=resources.displayMetrics.widthPixels; val h=resources.displayMetrics.heightPixels
+                val w=context.resources.displayMetrics.widthPixels; val h=context.resources.displayMetrics.heightPixels
                 require(listOf(x1,x2).all { it>=0 && it<w } && listOf(y1,y2).all { it>=0 && it<h }) { "Swipe coordinates outside screen." }
                 JSONObject().put("success",accessibilityService().swipe(x1,y1,x2,y2,args.optLong("duration_ms",500).coerceIn(100,2000)))
             }
@@ -504,12 +504,12 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
     private fun screenshotResult():JSONObject {
         requireRemoteRootEnabled()
         val process=ProcessBuilder("su","-c","screencap -p").start()
-        if(!process.waitFor(8,TimeUnit.SECONDS)){process.destroyForcibly();error("Screenshot timed out.")}
         val bytes=process.inputStream.use { input ->
             val out=ByteArrayOutputStream(); val buffer=ByteArray(8192); var total=0
             while(true){val n=input.read(buffer);if(n<0)break;total+=n;require(total<=8000000){"Screenshot exceeds 8 MB."};out.write(buffer,0,n)}
             out.toByteArray()
         }
+        if(!process.waitFor(8,TimeUnit.SECONDS)){process.destroyForcibly();error("Screenshot timed out.")}
         require(process.exitValue()==0 && bytes.isNotEmpty()) { "Screenshot failed, exit="+process.exitValue() }
         appendLog("REMOTE ROOT screenshot bytes="+bytes.size)
         return JSONObject().put("content",JSONArray().put(JSONObject().put("type","image").put("data",Base64.getEncoder().encodeToString(bytes)).put("mimeType","image/png")))
