@@ -19,6 +19,7 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
     private val issuer = "https://mcp.semanty.tech"
     private val resource = "$issuer/mcp"
     private val random = SecureRandom()
+    private val startedAtMillis = System.currentTimeMillis()
     private data class AuthRequest(val clientId:String,val redirectUri:String,val state:String,val challenge:String,val scope:String,val resource:String)
     private data class AuthCode(val clientId:String,val redirectUri:String,val challenge:String,val scope:String,val resource:String,val expires:Long)
     private data class Access(val clientId:String,val scope:String,val resource:String,val expires:Long)
@@ -72,21 +73,58 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
 
 
     override fun serve(session: IHTTPSession): Response {
+        val started = System.currentTimeMillis()
+        val path = session.uri.trimEnd('/').ifEmpty { "/" }
+        val hasAuthorization = !session.headers["authorization"].isNullOrBlank()
         return try {
-            when {
+            val result = when {
                 session.method == Method.OPTIONS -> response(Response.Status.NO_CONTENT, "")
-                session.uri == "/.well-known/oauth-protected-resource/mcp" && session.method == Method.GET -> json(Response.Status.OK, protectedMetadata())
-                session.uri == "/.well-known/oauth-authorization-server" && session.method == Method.GET -> json(Response.Status.OK, authorizationMetadata())
-                session.uri == "/oauth/register" && session.method == Method.POST -> registerClient(session)
-                session.uri == "/oauth/authorize" && session.method == Method.GET -> beginAuthorization(session)
-                session.uri == "/oauth/authorize/approve" && session.method == Method.POST -> approveAuthorization(session)
-                session.uri == "/oauth/token" && session.method == Method.POST -> exchangeToken(session)
-                session.uri == "/oauth/revoke" && session.method == Method.POST -> revokeToken(session)
-                session.uri == "/mcp" -> handleMcp(session)
+                path == "/health" && session.method == Method.GET -> json(Response.Status.OK, healthStatus())
+                path == "/" && session.method == Method.GET -> json(Response.Status.OK, serviceInfo())
+                (path == "/.well-known/oauth-protected-resource" || path == "/.well-known/oauth-protected-resource/mcp") && session.method == Method.GET -> json(Response.Status.OK, protectedMetadata())
+                path == "/.well-known/oauth-authorization-server" && session.method == Method.GET -> json(Response.Status.OK, authorizationMetadata())
+                path == "/oauth/register" && session.method == Method.POST -> registerClient(session)
+                path == "/oauth/authorize" && session.method == Method.GET -> beginAuthorization(session)
+                path == "/oauth/authorize/approve" && session.method == Method.POST -> approveAuthorization(session)
+                path == "/oauth/token" && session.method == Method.POST -> exchangeToken(session)
+                path == "/oauth/revoke" && session.method == Method.POST -> revokeToken(session)
+                path == "/mcp" -> handleMcp(session)
                 else -> response(Response.Status.NOT_FOUND, "Not found")
-            }.apply { addHeader("Access-Control-Allow-Origin", "*"); addHeader("Access-Control-Allow-Headers", "Authorization, Content-Type, MCP-Protocol-Version"); addHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS") }
+            }
+            result.apply {
+                addHeader("Access-Control-Allow-Origin", "*")
+                addHeader("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id, Last-Event-ID")
+                addHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+                addHeader("Access-Control-Expose-Headers", "MCP-Protocol-Version, Mcp-Session-Id")
+            }
+            appendLog("${session.method} $path -> ${result.status.requestStatus} ${System.currentTimeMillis() - started}ms auth=${if (hasAuthorization) "present" else "absent"}")
+            result
         } catch (e: Exception) {
-            json(Response.Status.BAD_REQUEST, JSONObject().put("error", "invalid_request").put("error_description", e.message ?: "Bad request"))
+            val result = json(Response.Status.BAD_REQUEST, JSONObject().put("error", "invalid_request").put("error_description", e.message ?: "Bad request"))
+            appendLog("${session.method} $path -> 400 ${System.currentTimeMillis() - started}ms error=${e.javaClass.simpleName}")
+            result
+        }
+    }
+
+    private fun healthStatus() = JSONObject()
+        .put("status", "ok")
+        .put("service", "samsung-phone-bridge")
+        .put("uptime_seconds", (System.currentTimeMillis() - startedAtMillis) / 1000)
+        .put("mcp_endpoint", resource)
+
+    private fun serviceInfo() = JSONObject()
+        .put("service", "samsung-phone-bridge")
+        .put("status", "ok")
+        .put("health", "$issuer/health")
+        .put("mcp_endpoint", resource)
+        .put("protected_resource_metadata", "$issuer/.well-known/oauth-protected-resource/mcp")
+        .put("authorization_server_metadata", "$issuer/.well-known/oauth-authorization-server")
+
+    private fun appendLog(message: String) {
+        val stamp = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+        synchronized(prefs) {
+            val old = prefs.getString("logs", "") ?: ""
+            prefs.edit().putString("logs", (old + "[$stamp] [MCP] $message\\n").takeLast(60000)).apply()
         }
     }
 
@@ -229,6 +267,7 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
         val req = body(session)
         val id = req.opt("id")
         val method = req.optString("method")
+        appendLog("JSON-RPC method=$method" + if (method == "tools/call") " tool=${p.optString("name", "unknown")}" else "")
         val p = req.optJSONObject("params") ?: JSONObject()
         val result = when (method) {
             "initialize" -> JSONObject().put("protocolVersion", "2025-03-26").put("capabilities", JSONObject().put("tools", JSONObject())).put("serverInfo", JSONObject().put("name", "samsung-phone-bridge").put("version", "2.2.0"))
