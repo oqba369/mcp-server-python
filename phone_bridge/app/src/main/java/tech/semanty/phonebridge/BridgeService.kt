@@ -6,6 +6,10 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import fi.iki.elonen.NanoHTTPD
 import java.io.File
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.SimpleDateFormat
@@ -61,9 +65,15 @@ class BridgeService : Service() {
    repeat(40) { attempt ->
     if(tunnel?.isAlive!=true) return@Thread
     try {
-     val c=URL("http://127.0.0.1:2000/ready").openConnection() as HttpURLConnection
-     c.connectTimeout=1500; c.readTimeout=1500
-     val code=c.responseCode
+     // Use a raw loopback socket: Android may block cleartext HTTP from
+     // HttpURLConnection even though this private local metrics endpoint is safe.
+     val code=Socket().use { socket ->
+      socket.connect(InetSocketAddress("127.0.0.1",2000),1500)
+      socket.soTimeout=1500
+      socket.getOutputStream().write("GET /ready HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
+      val statusLine=BufferedReader(InputStreamReader(socket.getInputStream())).readLine().orEmpty()
+      statusLine.split(" ").getOrNull(1)?.toIntOrNull() ?: 0
+     }
      if(code==200) {
       prefs.edit().putString("status","Tunnel process ready; checking public MCP endpoint…").apply()
       log("Tunnel local readiness PASS (HTTP 200); public endpoint verification is still required.")
