@@ -1,3 +1,4 @@
+# Build trigger for OAuth resource URL compatibility fix (2026-12-30)
 name: Phone MCP - Cloudflare Tunnel APK
 on:
  push:
