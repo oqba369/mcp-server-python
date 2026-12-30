@@ -19,13 +19,13 @@ The Android phone hosts the MCP server locally and exposes it through the existi
 
 ## Phone control tools and permissions
 
-The bridge exposes phone status, shared-folder browsing and reads, screenshots, limited app-user and Magisk read-only diagnostics, recent logcat, accessibility UI tree inspection, taps, swipes, focused-field text entry, navigation actions, app launching, and file push into the selected shared folder (2 MB maximum).
+The bridge exposes phone status, shared-folder browsing and reads, screenshots, unrestricted app-user and Magisk shell commands, recent logcat, accessibility UI tree inspection, taps, swipes, focused-field text entry, navigation actions, app launching, and file push into the selected shared folder (2 MB maximum).
 
 Remote capabilities are OFF by default and independently controlled in the app:
-- Remote root diagnostics and screenshots require the Magisk permission prompt and the root-tools switch.
+- Remote root commands and screenshots require the root-tools switch; Magisk must approve the app's superuser request.
 - Remote screen interaction requires the remote-interaction switch and enabling Phone MCP in Android Accessibility settings.
 - Remote file writes require a separate switch and are restricted to the folder selected through Android's folder picker.
-- Shell commands are allowlisted read-only diagnostics; arbitrary shell scripts and destructive commands are not exposed.
+- Shell tools accept arbitrary commands through /system/bin/sh or Magisk su. Commands run with the privileges granted by Android and Magisk; long-running commands accept a caller-selected timeout.
 
 Remote actions are recorded in the local app log. Keep the phone unlocked for accessibility actions. Android may restrict logcat visibility depending on OS version.
 
