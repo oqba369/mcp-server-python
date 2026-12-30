@@ -22,7 +22,7 @@ class BridgeService : Service() {
   var safe=message
   secrets.forEach { safe=safe.replace(it,"[secret-redacted]") }
   safe=safe.replace(Regex("(?i)Bearer\\s+[^\\s]+"),"Bearer [redacted]")
-      .replace(Regex("(?i)(access_token|refresh_token|client_secret|code_verifier|token)=([^&\\s]+)"),"$1=[redacted]")
+      .replace(Regex("(?i)(access_token|refresh_token|client_secret|code_verifier|token)=([^&\\s]+)"),"\$1=[redacted]")
   synchronized(this) { val old=prefs.getString("logs","") ?: ""; prefs.edit().putString("logs",(old+"[$stamp] [SERVICE] $safe\n").takeLast(150000)).apply() }
  }
  override fun onCreate() {
