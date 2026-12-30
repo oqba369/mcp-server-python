@@ -16,7 +16,6 @@ class MainActivity : ComponentActivity() {
     private lateinit var power: Button
     private lateinit var endpoint: TextView
     private lateinit var tunnelToken: EditText
-    private lateinit var bearerToken: EditText
     private lateinit var logView: TextView
  private val refreshHandler = android.os.Handler(android.os.Looper.getMainLooper())
  private val refreshLogs = object : Runnable {
@@ -46,16 +45,14 @@ class MainActivity : ComponentActivity() {
         root.addView(TextView(this).apply { text = "PHONE MCP"; textSize = 23f; gravity = Gravity.CENTER })
         root.addView(TextView(this).apply { text = "CLOUDFLARE TUNNEL"; textSize = 13f; gravity = Gravity.CENTER })
         tunnelToken = EditText(this).apply { hint = "Cloudflare Tunnel Token"; setText(prefs.getString("cloudflare_token", "")); setSingleLine(true); inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD }
-        bearerToken = EditText(this).apply { hint = "MCP Bearer Token"; setText(prefs.getString("bearer_token", "")); setSingleLine(true); inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD }
         root.addView(tunnelToken)
-        root.addView(bearerToken)
 
         val folder = Button(this).apply { text = "CHOOSE SHARED FOLDER" }
         val save = Button(this).apply { text = "SAVE CONFIGURATION" }
         val load = Button(this).apply { text = "USE SAVED CONFIGURATION" }
         power = Button(this).apply { text = if (prefs.getBoolean("enabled", false)) "STOP TUNNEL" else "START TUNNEL"; textSize = 19f }
         endpoint = TextView(this).apply { gravity = Gravity.CENTER; text = endpointText() }
-        status = TextView(this).apply { gravity = Gravity.CENTER; text = prefs.getString("status", "Enter your Cloudflare Tunnel token and MCP bearer token.") }
+        status = TextView(this).apply { gravity = Gravity.CENTER; text = prefs.getString("status", "Enter your Cloudflare Tunnel token to start the phone MCP server.") }
         root.addView(folder); root.addView(save); root.addView(load); root.addView(power); root.addView(endpoint); root.addView(status)
 
         root.addView(TextView(this).apply { text = "ROOT ACCESS (MAGISK)"; textSize = 17f })
@@ -84,9 +81,8 @@ class MainActivity : ComponentActivity() {
         save.setOnClickListener { saveConfig(); status.text = "Configuration saved on this phone." }
         load.setOnClickListener {
             val id = prefs.getString("cloudflare_token", null)
-            val key = prefs.getString("bearer_token", null)
-            if (id.isNullOrBlank() || key.isNullOrBlank()) status.text = "No complete saved configuration. Enter both values and save first."
-            else { tunnelToken.setText(id); bearerToken.setText(key); endpoint.text = endpointText(); status.text = "Saved configuration loaded." }
+            if (id.isNullOrBlank()) status.text = "No saved Cloudflare Tunnel configuration. Enter the token and save first."
+            else { tunnelToken.setText(id); endpoint.text = endpointText(); status.text = "Saved configuration loaded." }
         }
         copy.setOnClickListener {
             val logs = prefs.getString("logs", "") ?: ""
@@ -105,9 +101,7 @@ class MainActivity : ComponentActivity() {
                 power.text = "START TUNNEL"; status.text = "Tunnel stopped"
             } else {
                 val id = tunnelToken.text.toString().trim()
-                val key = bearerToken.text.toString().trim()
                 if (id.isBlank()) { status.text = "Paste the Cloudflare Tunnel token from Zero Trust."; return@setOnClickListener }
-                if (key.length < 16) { status.text = "Set a strong MCP bearer token (at least 16 characters)."; return@setOnClickListener }
                 saveConfig()
                 prefs.edit().putBoolean("enabled", true).putString("status", "Starting local MCP server and Cloudflare Tunnel…").apply()
                 ContextCompat.startForegroundService(this, Intent(this, BridgeService::class.java))
@@ -149,8 +143,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun saveConfig() {
-        prefs.edit().putString("cloudflare_token", tunnelToken.text.toString().trim())
-            .putString("bearer_token", bearerToken.text.toString().trim()).apply()
+         prefs.edit().putString("cloudflare_token", tunnelToken.text.toString().trim()).remove("bearer_token").apply()
         endpoint.text = endpointText()
     }
 
@@ -161,7 +154,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         endpoint.text = endpointText()
-        status.text = prefs.getString("status", "Enter your Cloudflare Tunnel token and MCP bearer token.")
+        status.text = prefs.getString("status", "Enter your Cloudflare Tunnel token to start the phone MCP server.")
         power.text = if (prefs.getBoolean("enabled", false)) "STOP TUNNEL" else "START TUNNEL"
         logView.text = prefs.getString("logs", "No logs yet.")
     }
