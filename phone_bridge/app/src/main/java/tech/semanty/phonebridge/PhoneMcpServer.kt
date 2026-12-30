@@ -24,7 +24,7 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
     private val startedAtMillis = System.currentTimeMillis()
     private val requestSequence = AtomicLong(0)
     private class OAuthFailure(val oauthError: String, message: String) : RuntimeException(message)
-    private data class AuthRequest(val clientId:String,val redirectUri:String,val state:String,val challenge:String,val scope:String,val resource:String)
+    private data class AuthRequest(val clientId:String,val redirectUri:String,val state:String,val challenge:String,val scope:String,val resource:String,val expiresAtMillis:Long)
     private data class AuthCode(val clientId:String,val redirectUri:String,val challenge:String,val scope:String,val resource:String,val expires:Long)
     private data class Access(val clientId:String,val scope:String,val resource:String,val expires:Long)
     private val clients = ConcurrentHashMap<String, Set<String>>()
@@ -32,6 +32,8 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
     private val codes = ConcurrentHashMap<String, AuthCode>()
     private val tokens = ConcurrentHashMap<String, Access>()
     private val refreshTokens = ConcurrentHashMap<String, Access>()
+    private val approvalTickets = ApprovalTicketRegistry()
+    private val ownerPasswordGate by lazy { OwnerPasswordGate(SharedPreferencesOwnerPasswordStore(prefs)) }
 
     init { loadOAuthState() }
 
@@ -94,6 +96,7 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
                 path == "/.well-known/oauth-authorization-server" && session.method == Method.GET -> json(Response.Status.OK, authorizationMetadata())
                 path == "/oauth/register" && session.method == Method.POST -> registerClient(session)
                 path == "/oauth/authorize" && session.method == Method.GET -> beginAuthorization(session)
+                path == "/oauth/authorize/authenticate" && session.method == Method.POST -> authenticateAuthorization(session)
                 path == "/oauth/authorize/approve" && session.method == Method.POST -> approveAuthorization(session)
                 path == "/oauth/token" && session.method == Method.POST -> exchangeToken(session)
                 path == "/oauth/revoke" && session.method == Method.POST -> revokeToken(session)
@@ -212,27 +215,162 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
         require(isThisMcpResource(requestedResource)) { "Resource does not match this MCP server" }
         val scope = p["scope"]?.firstOrNull()?.split(" ")?.filter { it == "mcp" }?.joinToString(" ") ?: "mcp"
         val requestId = randomToken(24)
-        requests[requestId] = AuthRequest(clientId, redirect, state, challenge, scope.ifBlank { "mcp" }, requestedResource)
-        appendLog("OAuth AUTHORIZE accepted: registered client, exact redirect match, response_type=code, PKCE=S256, resource match; consent request created")
-        val html = """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Authorize Phone MCP</title><style>body{font:16px system-ui;background:#f4f6f8;margin:0;padding:24px;color:#18212b}.card{max-width:440px;margin:8vh auto;background:white;padding:28px;border-radius:18px;box-shadow:0 8px 35px #0001}button{width:100%;padding:15px;border:0;border-radius:10px;background:#1769e0;color:white;font-size:16px;font-weight:600}p{line-height:1.5;color:#52606d}.sub{background:#eef3f9;color:#34445a;padding:12px;border-radius:10px}</style></head><body><div class="card"><h2>Connect your phone to ChatGPT?</h2><p>A client is requesting permission to access the tools exposed by your Samsung phone.</p><div class="sub"><b>Access requested</b><br>Read phone status and files in your selected folder. If separately enabled in the app: capture screenshots, run arbitrary app-user shell commands and, if enabled and approved by Magisk, arbitrary root commands; inspect the visible UI, tap, swipe, type, launch apps, read recent logs, and write files only into the selected folder.</div><p>Only approve if you started this connection in ChatGPT. You can revoke access by clearing app data or using the app's future access controls.</p><form method="post" action="/oauth/authorize/approve?request_id=$requestId"><input type="hidden" name="request_id" value="$requestId"><button name="decision" value="approve">Approve connection</button><p style="text-align:center"><button style="background:#e9edf2;color:#34445a" name="decision" value="deny">Cancel</button></p></form></div></body></html>"""
-        return newFixedLengthResponse(Response.Status.OK, "text/html; charset=utf-8", html)
+        requests[requestId] = AuthRequest(
+            clientId, redirect, state, challenge, scope.ifBlank { "mcp" }, requestedResource,
+            System.currentTimeMillis() + 10L * 60L * 1000L
+        )
+        appendLog("OAuth AUTHORIZE request created; owner password required before consent")
+        val message = if (ownerPasswordGate.isConfigured()) null
+            else "Owner password is not configured. Open Phone MCP on the phone and set one before approving new connections."
+        return passwordPage(requestId, message)
     }
-    private fun approveAuthorization(session: IHTTPSession): Response {        val p = form(session)        // Some embedded browser/form handlers omit POST body fields. Keep the
-        // opaque request ID in the action URL too, then accept either source.
-        val requestId = p["request_id"]
-            ?: session.parameters["request_id"]?.firstOrNull()
-            ?: throw IllegalArgumentException("Missing authorization request")
-        val req = requests.remove(requestId) ?: throw OAuthFailure("invalid_request", "Authorization request expired or was already processed")
-        val decision = p["decision"] ?: session.parameters["decision"]?.firstOrNull()
-        if (decision != "approve") {
-            appendLog("OAuth CONSENT denied")
-            return redirect(appendQuery(req.redirectUri, "error" to "access_denied", "state" to req.state))
+
+    private fun authenticateAuthorization(session: IHTTPSession): Response {
+        val p = form(session)
+        val requestId = p["request_id"] ?: session.parameters["request_id"]?.firstOrNull()
+            ?: throw OAuthFailure("invalid_request", "Missing authorization request")
+        val request = requests[requestId]
+            ?: throw OAuthFailure("invalid_request", "Authorization request expired or was already processed")
+        if (request.expiresAtMillis <= System.currentTimeMillis()) {
+            requests.remove(requestId, request)
+            throw OAuthFailure("invalid_request", "Authorization request expired. Start the connection again.")
         }
-        val code = randomToken(32)
-        codes[code] = AuthCode(req.clientId, req.redirectUri, req.challenge, req.scope, req.resource, System.currentTimeMillis() / 1000 + 300)
-        appendLog("OAuth CONSENT approved; short-lived single-use authorization code created (value redacted)")
-        return redirect(appendQuery(req.redirectUri, "code" to code, "state" to req.state))
+
+        val password = p["owner_password"] ?: ""
+        val sourceIdentity = requestSourceIdentity(session)
+        val source = ownerPasswordGate.sourceFingerprint(sourceIdentity)
+        val result = ownerPasswordGate.verify(sourceIdentity, password)
+        return when (result.status) {
+            OwnerPasswordGate.Status.SUCCESS -> {
+                val ticket = randomToken(32)
+                approvalTickets.issue(ticket, requestId, source)
+                appendLog("OAuth owner authentication succeeded; one-time approval ticket issued")
+                approvalPage(requestId, ticket)
+            }
+            OwnerPasswordGate.Status.INCORRECT ->
+                passwordPage(requestId, "Incorrect password. " + result.attemptsRemaining + " attempt(s) remain before a one-hour lockout.")
+            OwnerPasswordGate.Status.LOCKED -> {
+                val remaining = (result.lockedUntilMillis - System.currentTimeMillis()).coerceAtLeast(0L)
+                val minutes = ((remaining + 59_999L) / 60_000L).coerceAtLeast(1L)
+                passwordPage(requestId, "This source is locked after three incorrect attempts. Try again in about " + minutes + " minute(s).")
+            }
+            OwnerPasswordGate.Status.NOT_CONFIGURED ->
+                passwordPage(requestId, "Owner password is not configured. Open Phone MCP on the phone and set one before approving new connections.")
+        }
     }
+
+    private fun approveAuthorization(session: IHTTPSession): Response {
+        val p = form(session)
+        val requestId = p["request_id"] ?: session.parameters["request_id"]?.firstOrNull()
+            ?: throw OAuthFailure("invalid_request", "Missing authorization request")
+        val ticket = p["approval_token"] ?: throw OAuthFailure("access_denied", "Owner password authentication is required")
+        val decision = p["decision"] ?: throw OAuthFailure("invalid_request", "Missing consent decision")
+        if (decision != "approve" && decision != "deny") {
+            throw OAuthFailure("invalid_request", "Invalid consent decision")
+        }
+
+        val source = ownerPasswordGate.sourceFingerprint(requestSourceIdentity(session))
+        if (!approvalTickets.consume(ticket, requestId, source)) {
+            throw OAuthFailure("access_denied", "Owner password authentication is required for this request and source")
+        }
+
+        val request = requests.remove(requestId)
+            ?: throw OAuthFailure("invalid_request", "Authorization request expired or was already processed")
+        if (request.expiresAtMillis <= System.currentTimeMillis()) {
+            throw OAuthFailure("invalid_request", "Authorization request expired. Start the connection again.")
+        }
+        if (clients[request.clientId]?.contains(request.redirectUri) != true) {
+            throw OAuthFailure("invalid_request", "OAuth client registration is no longer valid")
+        }
+
+        if (decision == "deny") {
+            appendLog("OAuth CONSENT denied after owner authentication")
+            return redirect(appendQuery(request.redirectUri, "error" to "access_denied", "state" to request.state))
+        }
+
+        val code = randomToken(32)
+        codes[code] = AuthCode(
+            request.clientId, request.redirectUri, request.challenge, request.scope,
+            request.resource, System.currentTimeMillis() / 1000 + 300
+        )
+        appendLog("OAuth CONSENT approved after owner password verification; short-lived single-use PKCE authorization code created")
+        return redirect(appendQuery(request.redirectUri, "code" to code, "state" to request.state))
+    }
+
+    private fun requestSourceIdentity(session: IHTTPSession): String {
+        // Cloudflare overwrites CF-Connecting-IP at its edge. Avoid arbitrary
+        // X-Forwarded-For values; when absent, use NanoHTTPD's socket peer.
+        val cloudflareAddress = session.headers["cf-connecting-ip"]?.trim()
+        if (!cloudflareAddress.isNullOrBlank() &&
+            cloudflareAddress.matches(Regex("[0-9a-fA-F:.]{2,64}"))
+        ) return cloudflareAddress
+        return session.remoteIpAddress?.takeIf { it.isNotBlank() } ?: "unknown-source"
+    }
+
+    private fun passwordPage(requestId: String, message: String?): Response {
+        val messageHtml = message?.let {
+            "<p class='notice'>" + htmlEscape(it) + "</p>"
+        } ?: ""
+        val html = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Phone MCP owner authentication</title><style>
+            *{box-sizing:border-box}body{font:16px system-ui,-apple-system,sans-serif;background:#07152f;margin:0;padding:24px;color:#e8f2ff;min-height:100vh;display:grid;place-items:center}
+            .card{width:min(100%,440px);background:#102344;border:1px solid #25466f;padding:28px;border-radius:20px;box-shadow:0 18px 55px #0006}
+            .brand{color:#35d9f0;font-size:13px;font-weight:700;letter-spacing:.14em}.lock{font-size:28px;margin:12px 0}h1{font-size:24px;margin:8px 0}p{line-height:1.55;color:#c3d4e9}
+            label{display:block;margin:22px 0 8px;font-weight:600}input{width:100%;padding:15px;border:1px solid #47668d;border-radius:10px;background:#07152f;color:#fff;font-size:17px}
+            button{width:100%;margin-top:18px;padding:15px;border:0;border-radius:10px;background:#14bfd8;color:#052039;font-size:16px;font-weight:800}
+            .notice{padding:12px;background:#392c20;border:1px solid #b87b38;border-radius:10px;color:#ffe0ae}.hint{font-size:13px;color:#9eb5d1}
+            </style></head><body><main class="card"><div class="brand">PHONE MCP BRIDGE</div><div class="lock">🔐</div>
+            <h1>Owner authentication</h1><p>A new connection is requesting access to this phone. Enter the password configured by the phone owner to continue.</p>
+            %%MESSAGE%%
+            <form method="post" action="/oauth/authorize/authenticate">
+              <input type="hidden" name="request_id" value="%%REQUEST_ID%%">
+              <label for="owner_password">Phone owner's password</label>
+              <input id="owner_password" name="owner_password" type="password" autocomplete="current-password" maxlength="128" required autofocus>
+              <button type="submit">Authenticate</button>
+            </form><p class="hint">Three incorrect attempts lock this source for one hour. Approval buttons appear only after authentication.</p></main></body></html>"""
+            .replace("%%REQUEST_ID%%", htmlEscape(requestId))
+            .replace("%%MESSAGE%%", messageHtml)
+        return secureHtmlResponse(html)
+    }
+
+    private fun approvalPage(requestId: String, approvalToken: String): Response {
+        val html = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Approve Phone MCP connection</title><style>
+            *{box-sizing:border-box}body{font:16px system-ui,-apple-system,sans-serif;background:#07152f;margin:0;padding:24px;color:#e8f2ff;min-height:100vh;display:grid;place-items:center}
+            .card{width:min(100%,440px);background:#102344;border:1px solid #25466f;padding:28px;border-radius:20px;box-shadow:0 18px 55px #0006}
+            .brand{color:#35d9f0;font-size:13px;font-weight:700;letter-spacing:.14em}h1{font-size:24px;margin:16px 0 8px}p{line-height:1.55;color:#c3d4e9}
+            .scope{background:#07152f;border:1px solid #25466f;padding:14px;border-radius:12px;margin:18px 0}
+            button{width:100%;padding:15px;border:0;border-radius:10px;background:#14bfd8;color:#052039;font-size:16px;font-weight:800}
+            .deny{margin-top:10px;background:#293d5a;color:#e8f2ff}
+            </style></head><body><main class="card"><div class="brand">PHONE MCP BRIDGE</div><h1>Approve this connection?</h1>
+            <p>Owner password verified. A client is requesting permission to access the MCP tools exposed by this Samsung phone.</p>
+            <div class="scope"><b>Requested access</b><br>Read phone status and files in your selected shared folder. Any additional phone capabilities remain controlled by their separate on-device permission switches.</div>
+            <p>Approve only if you initiated this connection. This approval is specific to this request and expires automatically.</p>
+            <form method="post" action="/oauth/authorize/approve">
+              <input type="hidden" name="request_id" value="%%REQUEST_ID%%">
+              <input type="hidden" name="approval_token" value="%%APPROVAL_TOKEN%%">
+              <button type="submit" name="decision" value="approve">Approve connection</button>
+              <button class="deny" type="submit" name="decision" value="deny">Deny</button>
+            </form></main></body></html>"""
+            .replace("%%REQUEST_ID%%", htmlEscape(requestId))
+            .replace("%%APPROVAL_TOKEN%%", htmlEscape(approvalToken))
+        return secureHtmlResponse(html)
+    }
+
+    private fun secureHtmlResponse(html: String): Response =
+        newFixedLengthResponse(Response.Status.OK, "text/html; charset=utf-8", html).apply {
+            addHeader("Cache-Control", "no-store, no-cache, must-revalidate")
+            addHeader("Pragma", "no-cache")
+            addHeader("X-Content-Type-Options", "nosniff")
+            addHeader("X-Frame-Options", "DENY")
+            addHeader("Referrer-Policy", "no-referrer")
+            addHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+        }
+
+    private fun htmlEscape(value: String): String = value
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\"", "&quot;")
+        .replace("'", "&#39;")
 
     private fun exchangeToken(session: IHTTPSession): Response {
         appendLog("OAuth TOKEN exchange entered")
