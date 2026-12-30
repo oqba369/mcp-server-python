@@ -13,6 +13,7 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD("127.0.0.1", port) {
     private val prefs = context.getSharedPreferences("bridge", Context.MODE_PRIVATE)
@@ -20,6 +21,8 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
     private val resource = "$issuer/mcp"
     private val random = SecureRandom()
     private val startedAtMillis = System.currentTimeMillis()
+    private val requestSequence = AtomicLong(0)
+    private class OAuthFailure(val oauthError: String, message: String) : RuntimeException(message)
     private data class AuthRequest(val clientId:String,val redirectUri:String,val state:String,val challenge:String,val scope:String,val resource:String)
     private data class AuthCode(val clientId:String,val redirectUri:String,val challenge:String,val scope:String,val resource:String,val expires:Long)
     private data class Access(val clientId:String,val scope:String,val resource:String,val expires:Long)
@@ -74,8 +77,13 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
 
     override fun serve(session: IHTTPSession): Response {
         val started = System.currentTimeMillis()
+        val requestId = requestSequence.incrementAndGet()
         val path = session.uri.trimEnd('/').ifEmpty { "/" }
+        val method = session.method.name
+        val contentType = session.headers["content-type"] ?: "absent"
+        val contentLength = session.headers["content-length"] ?: "unknown"
         val hasAuthorization = !session.headers["authorization"].isNullOrBlank()
+        appendLog("REQ#$requestId START $method $path contentType=$contentType contentLength=$contentLength auth=\${if (hasAuthorization) "present" else "absent"}")
         return try {
             val result = when {
                 session.method == Method.OPTIONS -> response(Response.Status.NO_CONTENT, "")
@@ -97,14 +105,26 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
                 addHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
                 addHeader("Access-Control-Expose-Headers", "MCP-Protocol-Version, Mcp-Session-Id")
             }
-            appendLog("${session.method} $path -> ${result.status.requestStatus} ${System.currentTimeMillis() - started}ms auth=${if (hasAuthorization) "present" else "absent"}")
+            appendLog("REQ#$requestId END $method $path status=\${result.status.requestStatus} durationMs=\${System.currentTimeMillis() - started}")
             result
         } catch (e: Exception) {
-            val result = json(Response.Status.BAD_REQUEST, JSONObject().put("error", "invalid_request").put("error_description", e.message ?: "Bad request"))
-            appendLog("${session.method} $path -> 400 ${System.currentTimeMillis() - started}ms error=${e.javaClass.simpleName}")
-            result
+            val oauth = e as? OAuthFailure
+            val description = e.message ?: "Unexpected request failure"
+            val payload = if (oauth != null) JSONObject().put("error", oauth.oauthError).put("error_description", description)
+                else JSONObject().put("error", "invalid_request").put("error_description", description)
+            appendLog("REQ#$requestId ERROR $method $path status=400 type=\${e.javaClass.name} message=\${safeForLog(description)} stack=\${e.stackTrace.take(8).joinToString(" <- ") { it.className + "." + it.methodName + ":" + it.lineNumber }}")
+            json(Response.Status.BAD_REQUEST, payload).apply {
+                addHeader("Access-Control-Allow-Origin", "*")
+                addHeader("Cache-Control", "no-store")
+                addHeader("Pragma", "no-cache")
+            }
         }
     }
+
+    private fun safeForLog(value: String): String = value
+        .replace(Regex("(?i)(access_token|refresh_token|client_secret|code_verifier|authorization_code|code)=([^&\\s]+)"), "$1=[redacted]")
+        .replace(Regex("(?i)Bearer\\s+[^\\s]+"), "Bearer [redacted]")
+        .take(500)
 
     private fun healthStatus() = JSONObject()
         .put("status", "ok")
@@ -121,10 +141,10 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
         .put("authorization_server_metadata", "$issuer/.well-known/oauth-authorization-server")
 
     private fun appendLog(message: String) {
-        val stamp = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+        val stamp = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.US).format(java.util.Date())
         synchronized(prefs) {
             val old = prefs.getString("logs", "") ?: ""
-            prefs.edit().putString("logs", (old + "[$stamp] [MCP] $message\\n").takeLast(60000)).apply()
+            prefs.edit().putString("logs", (old + "[$stamp] [MCP] $message\n").takeLast(150000)).apply()
         }
     }
 
@@ -192,6 +212,7 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
         val scope = p["scope"]?.firstOrNull()?.split(" ")?.filter { it == "mcp" }?.joinToString(" ") ?: "mcp"
         val requestId = randomToken(24)
         requests[requestId] = AuthRequest(clientId, redirect, state, challenge, scope.ifBlank { "mcp" }, requestedResource)
+        appendLog("OAuth AUTHORIZE accepted: registered client, exact redirect match, response_type=code, PKCE=S256, resource match; consent request created")
         val html = """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Authorize Phone MCP</title><style>body{font:16px system-ui;background:#f4f6f8;margin:0;padding:24px;color:#18212b}.card{max-width:440px;margin:8vh auto;background:white;padding:28px;border-radius:18px;box-shadow:0 8px 35px #0001}button{width:100%;padding:15px;border:0;border-radius:10px;background:#1769e0;color:white;font-size:16px;font-weight:600}p{line-height:1.5;color:#52606d}.sub{background:#eef3f9;color:#34445a;padding:12px;border-radius:10px}</style></head><body><div class="card"><h2>Connect your phone to ChatGPT?</h2><p>A client is requesting permission to access the tools exposed by your Samsung phone.</p><div class="sub"><b>Access requested</b><br>Read shared-folder file names and contents, and view basic phone status.</div><p>Only approve if you started this connection in ChatGPT. You can revoke access by clearing app data or using the app's future access controls.</p><form method="post" action="/oauth/authorize/approve?request_id=$requestId"><input type="hidden" name="request_id" value="$requestId"><button name="decision" value="approve">Approve connection</button><p style="text-align:center"><button style="background:#e9edf2;color:#34445a" name="decision" value="deny">Cancel</button></p></form></div></body></html>"""
         return newFixedLengthResponse(Response.Status.OK, "text/html; charset=utf-8", html)
     }
@@ -203,34 +224,50 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
         val requestId = p["request_id"]
             ?: session.parameters["request_id"]?.firstOrNull()
             ?: throw IllegalArgumentException("Missing authorization request")
-        val req = requests.remove(requestId) ?: throw IllegalArgumentException("Authorization request expired")
+        val req = requests.remove(requestId) ?: throw OAuthFailure("invalid_request", "Authorization request expired or was already processed")
         val decision = p["decision"] ?: session.parameters["decision"]?.firstOrNull()
-        if (decision != "approve") return redirect(appendQuery(req.redirectUri, "error" to "access_denied", "state" to req.state))
+        if (decision != "approve") {
+            appendLog("OAuth CONSENT denied")
+            return redirect(appendQuery(req.redirectUri, "error" to "access_denied", "state" to req.state))
+        }
         val code = randomToken(32)
         codes[code] = AuthCode(req.clientId, req.redirectUri, req.challenge, req.scope, req.resource, System.currentTimeMillis() / 1000 + 300)
+        appendLog("OAuth CONSENT approved; short-lived single-use authorization code created (value redacted)")
         return redirect(appendQuery(req.redirectUri, "code" to code, "state" to req.state))
     }
 
     private fun exchangeToken(session: IHTTPSession): Response {
+        appendLog("OAuth TOKEN exchange entered")
         val p = form(session)
         val grant = p["grant_type"] ?: ""
+        appendLog("OAuth TOKEN parsed grantType=\${grant.ifBlank { "missing" }} fields=\${p.keys.sorted().joinToString(",")} (secret values redacted)")
         if (grant == "refresh_token") {
-            val clientId = p["client_id"] ?: throw IllegalArgumentException("Missing client_id")
-            val old = p["refresh_token"]?.let { refreshTokens.remove(it) } ?: return json(Response.Status.BAD_REQUEST, JSONObject().put("error", "invalid_grant"))
-            require(old.clientId == clientId) { "Client mismatch" }
+            val clientId = p["client_id"]?.takeIf { it.isNotBlank() } ?: throw OAuthFailure("invalid_request", "Missing client_id")
+            val refresh = p["refresh_token"]?.takeIf { it.isNotBlank() } ?: throw OAuthFailure("invalid_request", "Missing refresh_token")
+            val old = refreshTokens[refresh] ?: throw OAuthFailure("invalid_grant", "Refresh token is unknown, expired, or already used")
+            if (old.clientId != clientId) throw OAuthFailure("invalid_grant", "Client mismatch")
+            if (!refreshTokens.remove(refresh, old)) throw OAuthFailure("invalid_grant", "Refresh token was already used")
+            appendLog("OAuth TOKEN refresh grant validated; issuing rotated token pair")
             return issueTokenPair(clientId, old.scope, old.resource)
         }
-        require(grant == "authorization_code") { "Unsupported grant_type" }
-        val clientId = p["client_id"] ?: throw IllegalArgumentException("Missing client_id")
-        val code = p["code"] ?: throw IllegalArgumentException("Missing code")
-        val saved = codes.remove(code) ?: return json(Response.Status.BAD_REQUEST, JSONObject().put("error", "invalid_grant"))
-        require(saved.expires >= System.currentTimeMillis() / 1000) { "Authorization code expired" }
-        require(saved.clientId == clientId) { "Client mismatch" }
-        require(saved.redirectUri == p["redirect_uri"]) { "Redirect URI mismatch" }
-        val verifier = p["code_verifier"] ?: throw IllegalArgumentException("Missing code_verifier")
+        if (grant != "authorization_code") throw OAuthFailure("unsupported_grant_type", "grant_type must be authorization_code or refresh_token")
+        val clientId = p["client_id"]?.takeIf { it.isNotBlank() } ?: throw OAuthFailure("invalid_request", "Missing client_id")
+        val code = p["code"]?.takeIf { it.isNotBlank() } ?: throw OAuthFailure("invalid_request", "Missing code")
+        val saved = codes[code] ?: throw OAuthFailure("invalid_grant", "Authorization code is unknown, expired, or already used")
+        if (saved.expires < System.currentTimeMillis() / 1000) {
+            codes.remove(code, saved)
+            throw OAuthFailure("invalid_grant", "Authorization code expired")
+        }
+        if (saved.clientId != clientId) throw OAuthFailure("invalid_grant", "Client mismatch")
+        if (saved.redirectUri != p["redirect_uri"]) throw OAuthFailure("invalid_grant", "Redirect URI mismatch")
+        val verifier = p["code_verifier"]?.takeIf { it.isNotBlank() } ?: throw OAuthFailure("invalid_request", "Missing code_verifier")
         val digest = MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.US_ASCII))
         val computed = Base64.getUrlEncoder().withoutPadding().encodeToString(digest)
-        require(MessageDigest.isEqual(computed.toByteArray(), saved.challenge.toByteArray())) { "PKCE verification failed" }
+        if (!MessageDigest.isEqual(computed.toByteArray(Charsets.US_ASCII), saved.challenge.toByteArray(Charsets.US_ASCII))) {
+            throw OAuthFailure("invalid_grant", "PKCE verification failed")
+        }
+        if (!codes.remove(code, saved)) throw OAuthFailure("invalid_grant", "Authorization code was already used")
+        appendLog("OAuth TOKEN authorization_code validated: client, redirect URI, expiry and PKCE passed")
         return issueTokenPair(clientId, saved.scope, saved.resource)
     }
 
@@ -242,7 +279,11 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
         tokens[accessToken] = grant
         refreshTokens[refreshToken] = grant
         persistOAuthState()
-        return json(Response.Status.OK, JSONObject().put("access_token", accessToken).put("token_type", "Bearer").put("expires_in", 3600).put("refresh_token", refreshToken).put("scope", scope))
+        appendLog("OAuth TOKEN success: access token issued, refresh token rotated, expiresIn=3600 scope=$scope")
+        return json(Response.Status.OK, JSONObject().put("access_token", accessToken).put("token_type", "Bearer").put("expires_in", 3600).put("refresh_token", refreshToken).put("scope", scope)).apply {
+            addHeader("Cache-Control", "no-store")
+            addHeader("Pragma", "no-cache")
+        }
     }
 
     private fun revokeToken(session: IHTTPSession): Response {
@@ -268,7 +309,7 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
         val id = req.opt("id")
         val method = req.optString("method")
         val p = req.optJSONObject("params") ?: JSONObject()
-        appendLog("JSON-RPC method=$method" + if (method == "tools/call") " tool=${p.optString("name", "unknown")}" else "")
+        appendLog("MCP JSON-RPC request method=$method id=$id protocolHeader=${session.headers["mcp-protocol-version"] ?: "absent"}" + if (method == "tools/call") " tool=${p.optString("name", "unknown")}" else "")
         val result = when (method) {
             "initialize" -> JSONObject().put("protocolVersion", "2025-03-26").put("capabilities", JSONObject().put("tools", JSONObject())).put("serverInfo", JSONObject().put("name", "samsung-phone-bridge").put("version", "2.2.0"))
             "notifications/initialized" -> return newFixedLengthResponse(Response.Status.ACCEPTED, "application/json", "")
@@ -277,7 +318,11 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
             "tools/call" -> callTool(p.optString("name"), p.optJSONObject("arguments") ?: JSONObject())
             else -> return rpcError(id, -32601, "Method not found: $method")
         }
-        return json(Response.Status.OK, JSONObject().put("jsonrpc", "2.0").put("id", id).put("result", result)).apply { addHeader("MCP-Protocol-Version", "2025-03-26") }
+        appendLog("MCP JSON-RPC success method=$method id=$id")
+        return json(Response.Status.OK, JSONObject().put("jsonrpc", "2.0").put("id", id).put("result", result)).apply {
+            addHeader("MCP-Protocol-Version", "2025-03-26")
+            addHeader("Cache-Control", "no-store")
+        }
     }
 
     private fun body(session: IHTTPSession): JSONObject {
@@ -289,14 +334,23 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
         val map = HashMap<String, String>()
         session.parseBody(map)
         val raw = map["postData"] ?: ""
-        return raw.split("&").filter { it.isNotEmpty() }.associate {
-            val pair = it.split("=", limit = 2)
-            URLDecoder.decode(pair[0], "UTF-8") to URLDecoder.decode(pair.getOrElse(1) { "" }, "UTF-8")
+        val result = linkedMapOf<String, String>()
+        raw.split("&").filter { it.isNotEmpty() }.forEach { item ->
+            val pair = item.split("=", limit = 2)
+            val key = URLDecoder.decode(pair[0], "UTF-8")
+            val value = URLDecoder.decode(pair.getOrElse(1) { "" }, "UTF-8")
+            if (result.containsKey(key)) throw OAuthFailure("invalid_request", "Duplicate form field: $key")
+            result[key] = value
         }
+        appendLog("FORM parsed contentType=${session.headers["content-type"] ?: "absent"} rawChars=${raw.length} fields=${result.keys.sorted().joinToString(",")} (values withheld)")
+        return result
     }
     private fun one(p: Map<String, List<String>>, key: String) = p[key]?.firstOrNull() ?: throw IllegalArgumentException("Missing $key")
     private fun appendQuery(uri: String, vararg pairs: Pair<String, String>): String = uri + (if (uri.contains("?")) "&" else "?") + pairs.joinToString("&") { java.net.URLEncoder.encode(it.first, "UTF-8") + "=" + java.net.URLEncoder.encode(it.second, "UTF-8") }
-    private fun redirect(url: String) = newFixedLengthResponse(Response.Status.REDIRECT, "text/plain", "Redirecting").apply { addHeader("Location", url) }
+    private fun redirect(url: String) = newFixedLengthResponse(Response.Status.FOUND, "text/plain", "Redirecting").apply {
+        addHeader("Location", url)
+        addHeader("Cache-Control", "no-store")
+    }
     private fun randomToken(bytes: Int): String { val data = ByteArray(bytes); random.nextBytes(data); return Base64.getUrlEncoder().withoutPadding().encodeToString(data) }
     private fun json(status: Response.Status, value: JSONObject) = newFixedLengthResponse(status, "application/json; charset=utf-8", value.toString())
     private fun response(status: Response.Status, message: String) = newFixedLengthResponse(status, "text/plain; charset=utf-8", message)
