@@ -252,7 +252,7 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
             OwnerPasswordGate.Status.LOCKED -> {
                 val remaining = (result.lockedUntilMillis - System.currentTimeMillis()).coerceAtLeast(0L)
                 val minutes = ((remaining + 59_999L) / 60_000L).coerceAtLeast(1L)
-                passwordPage(requestId, "This source is locked after three incorrect attempts. Try again in about " + minutes + " minute(s).")
+                passwordPage(requestId, "This source is locked after three incorrect attempts. Start a new connection after about " + minutes + " minute(s).")
             }
             OwnerPasswordGate.Status.NOT_CONFIGURED ->
                 passwordPage(requestId, "Owner password is not configured. Open Phone MCP on the phone and set one before approving new connections.")
