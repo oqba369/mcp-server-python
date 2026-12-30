@@ -359,8 +359,14 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
             result[key] = value
         }
         session.parameters.forEach { (key, values) ->
-            if (values.size != 1) throw OAuthFailure("invalid_request", "Duplicate form field: $key")
-            val value = values.first()
+            // NanoHTTPD combines URL query parameters and POST form fields.
+            // The consent form intentionally carries request_id in both places;
+            // accept repeated identical values but reject genuinely conflicting ones.
+            val distinctValues = values.distinct()
+            if (distinctValues.size != 1) {
+                throw OAuthFailure("invalid_request", "Conflicting form field: $key")
+            }
+            val value = distinctValues.first()
             val existing = result[key]
             if (existing != null && existing != value) {
                 throw OAuthFailure("invalid_request", "Conflicting form field: $key")
