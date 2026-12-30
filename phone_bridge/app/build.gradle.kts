@@ -2,7 +2,7 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
 android {
  namespace = "tech.semanty.phonebridge"
  compileSdk = 35
- defaultConfig { applicationId = "tech.semanty.phonebridge"; minSdk = 26; targetSdk = 32; versionCode = 5; versionName = "2.1.0" }
+ defaultConfig { applicationId = "tech.semanty.phonebridge.installfix"; minSdk = 26; targetSdk = 32; versionCode = 6; versionName = "2.1.1" }
  compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
  kotlinOptions { jvmTarget = "17" }
  packaging { jniLibs { useLegacyPackaging = true; keepDebugSymbols += "**/libtunnelclient.so" } }
