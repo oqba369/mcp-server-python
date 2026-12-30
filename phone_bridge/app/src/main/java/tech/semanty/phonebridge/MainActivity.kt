@@ -63,11 +63,11 @@ class MainActivity : ComponentActivity() {
         rootStatus = TextView(this).apply { text = "Root access not checked."; gravity = Gravity.CENTER }
         val rootCheck = Button(this).apply { text = "REQUEST / CHECK MAGISK ACCESS" }
         val remoteRoot = Switch(this).apply {
-            text = "ALLOW REMOTE ROOT DIAGNOSTICS AND SCREENSHOTS"
+            text = "ALLOW REMOTE ROOT COMMANDS AND SCREENSHOTS"
             isChecked = prefs.getBoolean("remote_root_tools_enabled", false)
             setOnCheckedChangeListener { _, enabled ->
                 prefs.edit().putBoolean("remote_root_tools_enabled", enabled).apply()
-                appendLog("Remote root diagnostics " + if (enabled) "enabled" else "disabled")
+                appendLog("Remote root command access " + if (enabled) "enabled" else "disabled")
             }
         }
         val rootCommands = Spinner(this).apply {
