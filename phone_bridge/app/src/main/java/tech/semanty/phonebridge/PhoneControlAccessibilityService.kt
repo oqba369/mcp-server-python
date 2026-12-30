@@ -3,6 +3,7 @@ package tech.semanty.phonebridge
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
+import android.graphics.Rect
 import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -71,7 +72,9 @@ class PhoneControlAccessibilityService : AccessibilityService() {
             val text = if (node.isPassword) "[password field]" else (node.text ?: node.contentDescription)?.toString()?.replace("\\n", " ")?.take(180)
             out.append(indent).append(cls)
             if (!text.isNullOrBlank()) out.append(" text=\"").append(text.replace("\"", "'")).append("\"")
-            out.append(" bounds=").append(node.boundsInScreen.flattenToString())
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            out.append(" bounds=").append(bounds.flattenToString())
             out.append(" clickable=").append(node.isClickable).append(" enabled=").append(node.isEnabled).append('\n')
             for (i in 0 until node.childCount) node.getChild(i)?.let { visit(it, depth + 1) }
         }
