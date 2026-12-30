@@ -1,5 +1,8 @@
 # Build trigger for OAuth resource URL compatibility fix (2026-12-30)
 name: Phone MCP - Cloudflare Tunnel APK
+concurrency:
+ group: phone-mcp-apk-${{ github.ref }}
+ cancel-in-progress: true
 on:
  push:
   branches: [feature/openai-secure-mcp-tunnel-android]
