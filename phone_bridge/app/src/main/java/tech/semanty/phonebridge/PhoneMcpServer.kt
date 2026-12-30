@@ -28,6 +28,49 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
     private val tokens = ConcurrentHashMap<String, Access>()
     private val refreshTokens = ConcurrentHashMap<String, Access>()
 
+    init { loadOAuthState() }
+
+    private fun loadOAuthState() {
+        try {
+            val savedClients = JSONArray(prefs.getString("oauth_clients", "[]"))
+            for (i in 0 until savedClients.length()) {
+                val item = savedClients.getJSONObject(i)
+                val uris = item.getJSONArray("redirect_uris")
+                clients[item.getString("client_id")] = (0 until uris.length()).map { uris.getString(it) }.toSet()
+            }
+            fun loadTokens(key: String, target: ConcurrentHashMap<String, Access>) {
+                val saved = JSONArray(prefs.getString(key, "[]"))
+                for (i in 0 until saved.length()) {
+                    val item = saved.getJSONObject(i)
+                    val access = Access(item.getString("client_id"), item.getString("scope"), item.getString("resource"), item.getLong("expires"))
+                    if (access.expires > System.currentTimeMillis() / 1000) target[item.getString("token")] = access
+                }
+            }
+            loadTokens("oauth_access_tokens", tokens)
+            loadTokens("oauth_refresh_tokens", refreshTokens)
+        } catch (_: Exception) {
+            prefs.edit().remove("oauth_clients").remove("oauth_access_tokens").remove("oauth_refresh_tokens").apply()
+        }
+    }
+
+    private fun persistOAuthState() {
+        val savedClients = JSONArray()
+        clients.forEach { (id, uris) ->
+            savedClients.put(JSONObject().put("client_id", id).put("redirect_uris", JSONArray(uris)))
+        }
+        fun saveTokens(source: ConcurrentHashMap<String, Access>): JSONArray {
+            val saved = JSONArray()
+            source.forEach { (token, access) ->
+                saved.put(JSONObject().put("token", token).put("client_id", access.clientId).put("scope", access.scope).put("resource", access.resource).put("expires", access.expires))
+            }
+            return saved
+        }
+        prefs.edit().putString("oauth_clients", savedClients.toString())
+            .putString("oauth_access_tokens", saveTokens(tokens).toString())
+            .putString("oauth_refresh_tokens", saveTokens(refreshTokens).toString()).apply()
+    }
+
+
     override fun serve(session: IHTTPSession): Response {
         return try {
             when {
@@ -77,6 +120,7 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
         val uris = (0 until redirects.length()).map { redirects.getString(it) }.toSet()
         require(uris.all { it.startsWith("https://") || it.startsWith("http://127.0.0.1") || it.startsWith("http://localhost") }) { "Redirect URI must use HTTPS or localhost" }
         clients[id] = uris
+        persistOAuthState()
         return json(Response.Status.CREATED, JSONObject().put("client_id", id).put("client_name", body.optString("client_name", "MCP client")).put("redirect_uris", JSONArray(uris)).put("grant_types", JSONArray().put("authorization_code").put("refresh_token")).put("response_types", JSONArray().put("code")).put("token_endpoint_auth_method", "none"))
     }
 
@@ -138,6 +182,7 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
         val grant = Access(clientId, scope, tokenResource, expires)
         tokens[accessToken] = grant
         refreshTokens[refreshToken] = grant
+        persistOAuthState()
         return json(Response.Status.OK, JSONObject().put("access_token", accessToken).put("token_type", "Bearer").put("expires_in", 3600).put("refresh_token", refreshToken).put("scope", scope))
     }
 
@@ -146,6 +191,7 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
         val token = p["token"] ?: ""
         tokens.remove(token)
         refreshTokens.remove(token)
+        persistOAuthState()
         return response(Response.Status.OK, "")
     }
 
