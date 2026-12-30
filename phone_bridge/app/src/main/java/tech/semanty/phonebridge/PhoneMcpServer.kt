@@ -297,8 +297,9 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
 
     private fun handleMcp(session: IHTTPSession): Response {
         if (session.method != Method.POST) return response(Response.Status.METHOD_NOT_ALLOWED, "Use POST")
-        val auth = session.headers["authorization"] ?: ""
-        val token = auth.removePrefix("Bearer ").takeIf { auth.startsWith("Bearer ") }
+        val auth = session.headers["authorization"]?.trim().orEmpty()
+        val token = auth.takeIf { it.startsWith("Bearer ", ignoreCase = true) }
+            ?.substringAfter(' ')?.trim()?.takeIf { it.isNotEmpty() && !it.contains(' ') }
         val access = token?.let { tokens[it] }
         val authFailure = when {
             token == null -> "missing_or_malformed_bearer_header"
@@ -359,7 +360,7 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
     }
     private fun one(p: Map<String, List<String>>, key: String) = p[key]?.firstOrNull() ?: throw IllegalArgumentException("Missing $key")
     private fun appendQuery(uri: String, vararg pairs: Pair<String, String>): String = uri + (if (uri.contains("?")) "&" else "?") + pairs.joinToString("&") { java.net.URLEncoder.encode(it.first, "UTF-8") + "=" + java.net.URLEncoder.encode(it.second, "UTF-8") }
-    private fun redirect(url: String) = newFixedLengthResponse(Response.Status.FOUND, "text/plain", "Redirecting").apply {
+    private fun redirect(url: String) = newFixedLengthResponse(Response.Status.REDIRECT_SEE_OTHER, "text/plain", "Redirecting").apply {
         addHeader("Location", url)
         addHeader("Cache-Control", "no-store")
     }
