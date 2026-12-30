@@ -68,7 +68,7 @@ class PhoneControlAccessibilityService : AccessibilityService() {
             if (depth > 12 || out.length > 18000) return
             val indent = "  ".repeat(depth)
             val cls = node.className?.toString()?.substringAfterLast('.') ?: "View"
-            val text = (node.text ?: node.contentDescription)?.toString()?.replace("\\n", " ")?.take(180)
+            val text = if (node.isPassword) "[password field]" else (node.text ?: node.contentDescription)?.toString()?.replace("\\n", " ")?.take(180)
             out.append(indent).append(cls)
             if (!text.isNullOrBlank()) out.append(" text=\"").append(text.replace("\"", "'")).append("\"")
             out.append(" bounds=").append(node.boundsInScreen.flattenToString())
