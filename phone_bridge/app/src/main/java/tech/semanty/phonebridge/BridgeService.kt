@@ -70,10 +70,10 @@ class BridgeService : Service() {
       verifyPublicEndpoint()
       return@Thread
      }
-     if(attempt%5==0) log("Tunnel readiness probe HTTP $code (attempt \${attempt+1}/40)")
+     if(attempt%5==0) log("Tunnel readiness probe HTTP $code (attempt ${attempt+1}/40)")
      prefs.edit().putString("status","Tunnel running; local readiness HTTP $code").apply()
     } catch(e:Exception) {
-     if(attempt%5==0) log("Tunnel readiness probe failed type=\${e.javaClass.simpleName} message=\${e.message}")
+     if(attempt%5==0) log("Tunnel readiness probe failed type=${e.javaClass.simpleName} message=${e.message}")
      prefs.edit().putString("status","Tunnel running; waiting for Cloudflare connection…").apply()
     }
     Thread.sleep(3000)
@@ -90,14 +90,14 @@ class BridgeService : Service() {
      c.connectTimeout=5000; c.readTimeout=5000; c.requestMethod="GET"
      val code=c.responseCode
      val body=(if(code in 200..399) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() }?.take(500) ?: ""
-     if(code==200 && body.contains("\\"status\\":\\"ok\\"")) {
+     if(code==200 && body.contains("\"status\":\"ok\"")) {
       prefs.edit().putString("status","PUBLIC MCP HEALTHY · https://mcp.semanty.tech/mcp").apply()
       log("PUBLIC HEALTH PASS HTTP 200; bridge health JSON reports status=ok.")
       return@Thread
      }
      if(attempt%3==0) log("PUBLIC HEALTH probe HTTP $code response=$body")
     } catch(e:Exception) {
-     if(attempt%3==0) log("PUBLIC HEALTH probe failed type=\${e.javaClass.simpleName} message=\${e.message}")
+     if(attempt%3==0) log("PUBLIC HEALTH probe failed type=${e.javaClass.simpleName} message=${e.message}")
     }
     Thread.sleep(5000)
    }
@@ -110,7 +110,7 @@ class BridgeService : Service() {
    for(attempt in 1..5) {
     if(!prefs.getBoolean("enabled",false)) return@Thread
     val delay=(attempt*3000L).coerceAtMost(30000L)
-    log("RECOVERY: cloudflared exited (code \${exitCode ?: "unknown"}); restart attempt $attempt/5 in \${delay/1000}s.")
+    log("RECOVERY: cloudflared exited (code ${exitCode ?: "unknown"}); restart attempt $attempt/5 in ${delay/1000}s.")
     Thread.sleep(delay)
     if(!prefs.getBoolean("enabled",false)) return@Thread
     try {
@@ -118,7 +118,7 @@ class BridgeService : Service() {
      log("RECOVERY: cloudflared restart process launched on attempt $attempt.")
      return@Thread
     } catch(e:Exception) {
-     log("RECOVERY RESTART ERROR attempt=$attempt type=\${e.javaClass.name} message=\${e.message} stack=\${e.stackTrace.take(6).joinToString(" <- ") { it.className+"."+it.methodName+":"+it.lineNumber }}")
+     log("RECOVERY RESTART ERROR attempt=$attempt type=${e.javaClass.name} message=${e.message} stack=${e.stackTrace.take(6).joinToString(" <- ") { it.className+"."+it.methodName+":"+it.lineNumber }}")
     }
    }
    log("RECOVERY FAILED: all 5 automatic tunnel restart attempts failed; stopping service with diagnostics retained.")
