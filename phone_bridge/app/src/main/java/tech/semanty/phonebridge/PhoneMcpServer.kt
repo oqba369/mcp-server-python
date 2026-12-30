@@ -16,10 +16,13 @@ class PhoneMcpServer(private val context:Context,port:Int=8765):NanoHTTPD("127.0
   if(session.method!=Method.POST) return response(Response.Status.METHOD_NOT_ALLOWED,"Use POST")
   return try {
    val body=HashMap<String,String>(); session.parseBody(body)
+   val expected=prefs.getString("bearer_token","") ?: ""
+   val auth=session.headers["authorization"] ?: session.headers["Authorization"] ?: ""
+   if(expected.isBlank() || auth != "Bearer $expected") return newFixedLengthResponse(Response.Status.UNAUTHORIZED,"application/json",JSONObject().put("error","Unauthorized").toString()).apply { addHeader("WWW-Authenticate","Bearer") }
    val req=JSONObject(body["postData"] ?: "{}"); val id=req.opt("id"); val method=req.optString("method")
    val p=req.optJSONObject("params") ?: JSONObject()
    val result=when(method) {
-    "initialize" -> JSONObject().put("protocolVersion","2025-03-26").put("capabilities",JSONObject().put("tools",JSONObject())).put("serverInfo",JSONObject().put("name","samsung-phone-bridge").put("version","2.0.0"))
+    "initialize" -> JSONObject().put("protocolVersion","2025-03-26").put("capabilities",JSONObject().put("tools",JSONObject())).put("serverInfo",JSONObject().put("name","samsung-phone-bridge").put("version","2.1.0"))
     "notifications/initialized" -> return newFixedLengthResponse(Response.Status.ACCEPTED,"application/json","")
     "ping" -> JSONObject()
     "tools/list" -> toolsList()
