@@ -154,15 +154,20 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
         val scope = p["scope"]?.firstOrNull()?.split(" ")?.filter { it == "mcp" }?.joinToString(" ") ?: "mcp"
         val requestId = randomToken(24)
         requests[requestId] = AuthRequest(clientId, redirect, state, challenge, scope.ifBlank { "mcp" }, requestedResource)
-        val html = """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Authorize Phone MCP</title><style>body{font:16px system-ui;background:#f4f6f8;margin:0;padding:24px;color:#18212b}.card{max-width:440px;margin:8vh auto;background:white;padding:28px;border-radius:18px;box-shadow:0 8px 35px #0001}button{width:100%;padding:15px;border:0;border-radius:10px;background:#1769e0;color:white;font-size:16px;font-weight:600}p{line-height:1.5;color:#52606d}.sub{background:#eef3f9;color:#34445a;padding:12px;border-radius:10px}</style></head><body><div class="card"><h2>Connect your phone to ChatGPT?</h2><p>A client is requesting permission to access the tools exposed by your Samsung phone.</p><div class="sub"><b>Access requested</b><br>Read shared-folder file names and contents, and view basic phone status.</div><p>Only approve if you started this connection in ChatGPT. You can revoke access by clearing app data or using the app's future access controls.</p><form method="post" action="/oauth/authorize/approve"><input type="hidden" name="request_id" value="$requestId"><button name="decision" value="approve">Approve connection</button><p style="text-align:center"><button style="background:#e9edf2;color:#34445a" name="decision" value="deny">Cancel</button></p></form></div></body></html>"""
+        val html = """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Authorize Phone MCP</title><style>body{font:16px system-ui;background:#f4f6f8;margin:0;padding:24px;color:#18212b}.card{max-width:440px;margin:8vh auto;background:white;padding:28px;border-radius:18px;box-shadow:0 8px 35px #0001}button{width:100%;padding:15px;border:0;border-radius:10px;background:#1769e0;color:white;font-size:16px;font-weight:600}p{line-height:1.5;color:#52606d}.sub{background:#eef3f9;color:#34445a;padding:12px;border-radius:10px}</style></head><body><div class="card"><h2>Connect your phone to ChatGPT?</h2><p>A client is requesting permission to access the tools exposed by your Samsung phone.</p><div class="sub"><b>Access requested</b><br>Read shared-folder file names and contents, and view basic phone status.</div><p>Only approve if you started this connection in ChatGPT. You can revoke access by clearing app data or using the app's future access controls.</p><form method="post" action="/oauth/authorize/approve?request_id=$requestId"><input type="hidden" name="request_id" value="$requestId"><button name="decision" value="approve">Approve connection</button><p style="text-align:center"><button style="background:#e9edf2;color:#34445a" name="decision" value="deny">Cancel</button></p></form></div></body></html>"""
         return newFixedLengthResponse(Response.Status.OK, "text/html; charset=utf-8", html)
     }
 
     private fun approveAuthorization(session: IHTTPSession): Response {
         val p = form(session)
-        val requestId = p["request_id"] ?: throw IllegalArgumentException("Missing authorization request")
+        // Some embedded browser/form handlers omit POST body fields. Keep the
+        // opaque request ID in the action URL too, then accept either source.
+        val requestId = p["request_id"]
+            ?: session.parameters["request_id"]?.firstOrNull()
+            ?: throw IllegalArgumentException("Missing authorization request")
         val req = requests.remove(requestId) ?: throw IllegalArgumentException("Authorization request expired")
-        if (p["decision"] != "approve") return redirect(appendQuery(req.redirectUri, "error" to "access_denied", "state" to req.state))
+        val decision = p["decision"] ?: session.parameters["decision"]?.firstOrNull()
+        if (decision != "approve") return redirect(appendQuery(req.redirectUri, "error" to "access_denied", "state" to req.state))
         val code = randomToken(32)
         codes[code] = AuthCode(req.clientId, req.redirectUri, req.challenge, req.scope, req.resource, System.currentTimeMillis() / 1000 + 300)
         return redirect(appendQuery(req.redirectUri, "code" to code, "state" to req.state))
