@@ -267,8 +267,8 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
         val req = body(session)
         val id = req.opt("id")
         val method = req.optString("method")
-        appendLog("JSON-RPC method=$method" + if (method == "tools/call") " tool=${p.optString("name", "unknown")}" else "")
         val p = req.optJSONObject("params") ?: JSONObject()
+        appendLog("JSON-RPC method=$method" + if (method == "tools/call") " tool=${p.optString("name", "unknown")}" else "")
         val result = when (method) {
             "initialize" -> JSONObject().put("protocolVersion", "2025-03-26").put("capabilities", JSONObject().put("tools", JSONObject())).put("serverInfo", JSONObject().put("name", "samsung-phone-bridge").put("version", "2.2.0"))
             "notifications/initialized" -> return newFixedLengthResponse(Response.Status.ACCEPTED, "application/json", "")
