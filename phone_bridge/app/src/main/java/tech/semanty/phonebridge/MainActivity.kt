@@ -129,7 +129,7 @@ class MainActivity : ComponentActivity() {
                 val process = ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
                 val output = process.inputStream.bufferedReader().use { it.readText() }.take(12000)
                 val exit = process.waitFor()
-                appendLog("[ROOT] " + label + " (exit " + exit + ")\\n" + output)
+                appendLog("[ROOT] " + label + " (exit " + exit + ")\n" + output)
                 runOnUiThread { target.text = if (exit == 0) "Root granted · " + label else "Root command failed · " + label }
             } catch (e: Exception) {
                 val message = label + " failed: " + (e.message ?: e.javaClass.simpleName)
