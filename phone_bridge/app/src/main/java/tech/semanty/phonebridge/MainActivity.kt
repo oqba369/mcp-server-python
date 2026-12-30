@@ -75,6 +75,14 @@ class MainActivity : ComponentActivity() {
                 listOf("Check root identity", "Device details", "Storage usage", "Network interfaces", "Battery status"))
         }
         val runRoot = Button(this).apply { text = "RUN SELECTED ROOT DIAGNOSTIC" }
+        val remoteFileWrite = Switch(this).apply {
+            text = "ALLOW REMOTE FILE WRITES (SELECTED FOLDER ONLY)"
+            isChecked = prefs.getBoolean("remote_file_write_enabled", false)
+            setOnCheckedChangeListener { _, enabled ->
+                prefs.edit().putBoolean("remote_file_write_enabled", enabled).apply()
+                appendLog("Remote file writes " + if (enabled) "enabled" else "disabled")
+            }
+        }
         val remoteUi = Switch(this).apply {
             text = "ALLOW REMOTE SCREEN INTERACTION"
             isChecked = prefs.getBoolean("remote_ui_enabled", false)
@@ -85,7 +93,7 @@ class MainActivity : ComponentActivity() {
         }
         val accessibilitySettings = Button(this).apply { text = "OPEN ACCESSIBILITY SETTINGS" }
         accessibilitySettings.setOnClickListener { startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-        root.addView(rootStatus); root.addView(rootCheck); root.addView(remoteRoot); root.addView(remoteUi); root.addView(accessibilitySettings); root.addView(rootCommands); root.addView(runRoot)
+        root.addView(rootStatus); root.addView(rootCheck); root.addView(remoteRoot); root.addView(remoteUi); root.addView(remoteFileWrite); root.addView(accessibilitySettings); root.addView(rootCommands); root.addView(runRoot)
 
         root.addView(TextView(this).apply { text = "LOGS"; textSize = 17f })
         logView = TextView(this).apply {
