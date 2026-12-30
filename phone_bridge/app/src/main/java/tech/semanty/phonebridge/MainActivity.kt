@@ -140,9 +140,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun appendLog(message: String) {
-        val stamp = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+        val stamp = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.US).format(java.util.Date())
         val old = prefs.getString("logs", "") ?: ""
-        val updated = (old + "[" + stamp + "] " + message + "\\n").takeLast(60000)
+        val updated = (old + "[" + stamp + "] [APP] " + message + "\n").takeLast(150000)
         prefs.edit().putString("logs", updated).apply()
         runOnUiThread { logView.text = updated }
     }
