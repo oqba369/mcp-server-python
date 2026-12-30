@@ -287,9 +287,17 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
     private fun revokeToken(session: IHTTPSession): Response {
         val p = form(session)
         val token = p["token"] ?: ""
-        tokens.remove(token)
-        refreshTokens.remove(token)
+        val access = tokens.remove(token)
+        val refresh = refreshTokens.remove(token)
+        // Revoke the complete client grant so an access token cannot leave its
+        // paired refresh capability alive (and vice versa).
+        val clientId = access?.clientId ?: refresh?.clientId
+        if (clientId != null) {
+            tokens.entries.removeIf { it.value.clientId == clientId }
+            refreshTokens.entries.removeIf { it.value.clientId == clientId }
+        }
         persistOAuthState()
+        appendLog("OAuth TOKEN revocation processed; associated client grant invalidated")
         return response(Response.Status.OK, "")
     }
 
@@ -322,7 +330,13 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
             "notifications/initialized" -> return newFixedLengthResponse(Response.Status.ACCEPTED, "application/json", "")
             "ping" -> JSONObject()
             "tools/list" -> toolsList()
-            "tools/call" -> callTool(p.optString("name"), p.optJSONObject("arguments") ?: JSONObject())
+            "tools/call" -> try {
+                callTool(p.optString("name"), p.optJSONObject("arguments") ?: JSONObject())
+            } catch (e: Exception) {
+                val message = safeForLog(e.message ?: e.javaClass.simpleName)
+                appendLog("MCP TOOL ERROR name=${p.optString("name")} type=${e.javaClass.simpleName} message=$message")
+                JSONObject().put("content", JSONArray().put(JSONObject().put("type", "text").put("text", message))).put("isError", true)
+            }
             else -> return rpcError(id, -32601, "Method not found: $method")
         }
         val resultSummary = if (method == "tools/list") " toolCount=${result.optJSONArray("tools")?.length() ?: 0}" else ""
@@ -488,10 +502,35 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
     }
     private fun readLogcat():String {
         val process=ProcessBuilder("logcat","-d","-t","300").redirectErrorStream(true).start()
-        if(!process.waitFor(5,TimeUnit.SECONDS)){process.destroyForcibly();error("Logcat timed out.")}
-        return process.inputStream.bufferedReader().use { it.readText().takeLast(24000) }
-            .replace(Regex("(?i)Bearer\\\\s+[^\\\\s]+"),"Bearer [redacted]")
-            .replace(Regex("(?i)(token|secret|password)=([^&\\\\s]+)"),"$1=[redacted]")
+        val output=ByteArrayOutputStream()
+        val reader=Thread {
+            process.inputStream.use { input ->
+                val buffer=ByteArray(8192)
+                while(true) {
+                    val n=input.read(buffer)
+                    if(n<0) break
+                    // Keep a rolling 256 KB tail while continuing to drain the pipe.
+                    if(output.size()+n>256000) {
+                        val old=output.toByteArray()
+                        output.reset()
+                        val keep=(256000-n).coerceAtLeast(0)
+                        if(keep>0 && old.isNotEmpty()) output.write(old, (old.size-keep).coerceAtLeast(0), minOf(keep,old.size))
+                    }
+                    output.write(buffer,0,n)
+                }
+            }
+        }
+        reader.start()
+        if(!process.waitFor(5,TimeUnit.SECONDS)) {
+            process.destroyForcibly()
+            reader.join(1000)
+            error("Logcat timed out.")
+        }
+        reader.join(2000)
+        val text=String(output.toByteArray(),Charsets.UTF_8).takeLast(24000)
+        return text
+            .replace(Regex("""(?i)Bearer\s+[^\s]+"""),"Bearer [redacted]")
+            .replace(Regex("""(?i)(token|secret|password)=([^&\s]+)"""),"$1=[redacted]")
     }
     private fun pushFile(path:String, encoded:String):JSONObject {
         check(prefs.getBoolean("remote_file_write_enabled",false)) { "Remote file writes are disabled in the app." }
