@@ -1,8 +1,5 @@
 # Android2 APK workflow: stable signing key generation and cache
 name: Phone MCP - Cloudflare Tunnel APK
-concurrency:
- group: phone-mcp-apk-${{ github.ref }}
- cancel-in-progress: true
 on:
  push:
   branches: [feature/openai-secure-mcp-tunnel-android, feature/phone-control-root-tools]
@@ -10,7 +7,7 @@ on:
  workflow_dispatch:
 jobs:
  build:
-  runs-on: ubuntu-latest
+  runs-on: ubuntu-24.04
   steps:
    - uses: actions/checkout@v4
    - uses: actions/setup-java@v4
