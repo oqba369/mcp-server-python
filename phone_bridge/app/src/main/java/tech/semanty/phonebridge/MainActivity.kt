@@ -59,6 +59,57 @@ class MainActivity : ComponentActivity() {
         status = TextView(this).apply { gravity = Gravity.CENTER; text = prefs.getString("status", "Enter your Cloudflare Tunnel token to start the phone MCP server.") }
         root.addView(folder); root.addView(save); root.addView(load); root.addView(power); root.addView(endpoint); root.addView(status)
 
+        root.addView(TextView(this).apply {
+            text = "NEW MCP CONNECTIONS — OWNER PASSWORD"
+            textSize = 17f
+            gravity = Gravity.CENTER
+        })
+        root.addView(TextView(this).apply {
+            text = "Set a private password on this phone. Existing ChatGPT connections stay connected; every new approval requires this password."
+            textSize = 13f
+            gravity = Gravity.CENTER
+        })
+        val ownerPassword = EditText(this).apply {
+            hint = "New owner password (12+ characters)"
+            setSingleLine(true)
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        val ownerPasswordConfirm = EditText(this).apply {
+            hint = "Confirm owner password"
+            setSingleLine(true)
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        val ownerPasswordStatus = TextView(this).apply {
+            gravity = Gravity.CENTER
+            text = if (OwnerPasswordGate(SharedPreferencesOwnerPasswordStore(prefs)).isConfigured())
+                "Owner password is configured. New connections require it."
+            else "No owner password configured. New connections are blocked until you set one."
+        }
+        val saveOwnerPassword = Button(this).apply { text = "SAVE OWNER PASSWORD" }
+        root.addView(ownerPassword)
+        root.addView(ownerPasswordConfirm)
+        root.addView(saveOwnerPassword)
+        root.addView(ownerPasswordStatus)
+        saveOwnerPassword.setOnClickListener {
+            val first = ownerPassword.text.toString()
+            val second = ownerPasswordConfirm.text.toString()
+            when {
+                first.length !in OwnerPasswordGate.MIN_PASSWORD_LENGTH..OwnerPasswordGate.MAX_PASSWORD_LENGTH ->
+                    ownerPasswordStatus.text = "Use a password between 12 and 128 characters."
+                first != second ->
+                    ownerPasswordStatus.text = "The passwords do not match."
+                else -> try {
+                    OwnerPasswordGate(SharedPreferencesOwnerPasswordStore(prefs)).configurePassword(first)
+                    ownerPassword.text.clear()
+                    ownerPasswordConfirm.text.clear()
+                    ownerPasswordStatus.text = "Owner password saved securely. New MCP approvals now require it."
+                    Toast.makeText(this, "Owner password saved", Toast.LENGTH_SHORT).show()
+                } catch (e: Exception) {
+                    ownerPasswordStatus.text = "Could not save password: " + (e.message ?: "storage error")
+                }
+            }
+        }
+
         root.addView(TextView(this).apply { text = "ROOT ACCESS (MAGISK)"; textSize = 17f })
         rootStatus = TextView(this).apply { text = "Root access not checked."; gravity = Gravity.CENTER }
         val rootCheck = Button(this).apply { text = "REQUEST / CHECK MAGISK ACCESS" }
