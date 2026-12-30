@@ -61,7 +61,7 @@ class BridgeService : Service() {
         val token = prefs.getString("cloudflare_token", "") ?: ""
         var safe = if (token.isNotEmpty()) message.replace(token, "[secret-redacted]") else message
         safe = safe.replace(Regex("(?i)Bearer\\s+[^\\s]+"), "Bearer [redacted]")
-            .replace(Regex("(?i)(access_token|refresh_token|client_secret|code_verifier|token)=([^&\\s]+)"), "\\$1=[redacted]")
+            .replace(Regex("(?i)(access_token|refresh_token|client_secret|code_verifier|token)=([^&\\s]+)"), "\$1=[redacted]")
         synchronized(prefs) {
             val old = prefs.getString("logs", "") ?: ""
             prefs.edit().putString("logs", old + "[" + stamp + "] [SERVICE] " + safe + "\n").apply()
