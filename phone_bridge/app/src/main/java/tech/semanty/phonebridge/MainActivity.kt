@@ -15,8 +15,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var rootStatus: TextView
     private lateinit var power: Button
     private lateinit var endpoint: TextView
-    private lateinit var tunnelId: EditText
-    private lateinit var runtimeKey: EditText
+    private lateinit var tunnelToken: EditText
+    private lateinit var bearerToken: EditText
     private lateinit var logView: TextView
  private val refreshHandler = android.os.Handler(android.os.Looper.getMainLooper())
  private val refreshLogs = object : Runnable {
@@ -44,18 +44,18 @@ class MainActivity : ComponentActivity() {
             setPadding(24, 24, 24, 24)
         }
         root.addView(TextView(this).apply { text = "PHONE MCP"; textSize = 23f; gravity = Gravity.CENTER })
-        root.addView(TextView(this).apply { text = "OPENAI SECURE TUNNEL"; textSize = 13f; gravity = Gravity.CENTER })
-        tunnelId = EditText(this).apply { hint = "OpenAI Tunnel ID (tunnel_...)"; setText(prefs.getString("tunnel_id", "")); setSingleLine(true) }
-        runtimeKey = EditText(this).apply { hint = "Runtime API key (not admin key)"; setText(prefs.getString("runtime_key", "")); setSingleLine(true) }
-        root.addView(tunnelId)
-        root.addView(runtimeKey)
+        root.addView(TextView(this).apply { text = "CLOUDFLARE TUNNEL"; textSize = 13f; gravity = Gravity.CENTER })
+        tunnelToken = EditText(this).apply { hint = "Cloudflare Tunnel Token"; setText(prefs.getString("cloudflare_token", "")); setSingleLine(true); inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD }
+        bearerToken = EditText(this).apply { hint = "MCP Bearer Token"; setText(prefs.getString("bearer_token", "")); setSingleLine(true); inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD }
+        root.addView(tunnelToken)
+        root.addView(bearerToken)
 
         val folder = Button(this).apply { text = "CHOOSE SHARED FOLDER" }
         val save = Button(this).apply { text = "SAVE CONFIGURATION" }
         val load = Button(this).apply { text = "USE SAVED CONFIGURATION" }
         power = Button(this).apply { text = if (prefs.getBoolean("enabled", false)) "STOP TUNNEL" else "START TUNNEL"; textSize = 19f }
         endpoint = TextView(this).apply { gravity = Gravity.CENTER; text = endpointText() }
-        status = TextView(this).apply { gravity = Gravity.CENTER; text = prefs.getString("status", "Enter your OpenAI tunnel ID and runtime key.") }
+        status = TextView(this).apply { gravity = Gravity.CENTER; text = prefs.getString("status", "Enter your Cloudflare Tunnel token and MCP bearer token.") }
         root.addView(folder); root.addView(save); root.addView(load); root.addView(power); root.addView(endpoint); root.addView(status)
 
         root.addView(TextView(this).apply { text = "ROOT ACCESS (MAGISK)"; textSize = 17f })
@@ -83,10 +83,10 @@ class MainActivity : ComponentActivity() {
         folder.setOnClickListener { folderPicker.launch(null) }
         save.setOnClickListener { saveConfig(); status.text = "Configuration saved on this phone." }
         load.setOnClickListener {
-            val id = prefs.getString("tunnel_id", null)
-            val key = prefs.getString("runtime_key", null)
+            val id = prefs.getString("cloudflare_token", null)
+            val key = prefs.getString("bearer_token", null)
             if (id.isNullOrBlank() || key.isNullOrBlank()) status.text = "No complete saved configuration. Enter both values and save first."
-            else { tunnelId.setText(id); runtimeKey.setText(key); endpoint.text = endpointText(); status.text = "Saved configuration loaded." }
+            else { tunnelToken.setText(id); bearerToken.setText(key); endpoint.text = endpointText(); status.text = "Saved configuration loaded." }
         }
         copy.setOnClickListener {
             val logs = prefs.getString("logs", "") ?: ""
@@ -104,14 +104,12 @@ class MainActivity : ComponentActivity() {
                 prefs.edit().putBoolean("enabled", false).putString("status", "Tunnel stopped").apply()
                 power.text = "START TUNNEL"; status.text = "Tunnel stopped"
             } else {
-                val id = tunnelId.text.toString().trim()
-                val key = runtimeKey.text.toString().trim()
-                if (!Regex("^tunnel_(?:[a-z0-9]{32}|[a-z0-9]{4}_[a-z0-9]{32})$").matches(id)) {
-                    status.text = "Enter the complete OpenAI tunnel ID."; return@setOnClickListener
-                }
-                if (key.isBlank()) { status.text = "Paste a Runtime API key with Tunnels Read + Use."; return@setOnClickListener }
+                val id = tunnelToken.text.toString().trim()
+                val key = bearerToken.text.toString().trim()
+                if (id.isBlank()) { status.text = "Paste the Cloudflare Tunnel token from Zero Trust."; return@setOnClickListener }
+                if (key.length < 16) { status.text = "Set a strong MCP bearer token (at least 16 characters)."; return@setOnClickListener }
                 saveConfig()
-                prefs.edit().putBoolean("enabled", true).putString("status", "Starting local MCP server and OpenAI tunnel…").apply()
+                prefs.edit().putBoolean("enabled", true).putString("status", "Starting local MCP server and Cloudflare Tunnel…").apply()
                 ContextCompat.startForegroundService(this, Intent(this, BridgeService::class.java))
                 power.text = "STOP TUNNEL"; status.text = "Starting local MCP server and OpenAI tunnel…"
             }
@@ -151,14 +149,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun saveConfig() {
-        prefs.edit().putString("tunnel_id", tunnelId.text.toString().trim())
-            .putString("runtime_key", runtimeKey.text.toString().trim()).apply()
+        prefs.edit().putString("cloudflare_token", tunnelToken.text.toString().trim())
+            .putString("bearer_token", bearerToken.text.toString().trim()).apply()
         endpoint.text = endpointText()
     }
 
     private fun endpointText(): String {
         val id = prefs.getString("tunnel_id", "") ?: ""
-        return if (id.isBlank()) "ChatGPT connector tunnel ID will appear here" else "Use this Tunnel ID in ChatGPT: " + id
+        return "MCP URL: https://mcp.semanty.tech/mcp"
     }
 
     override fun onResume() {
