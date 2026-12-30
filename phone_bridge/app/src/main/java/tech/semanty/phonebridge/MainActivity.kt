@@ -17,10 +17,14 @@ class MainActivity : ComponentActivity() {
     private lateinit var endpoint: TextView
     private lateinit var tunnelToken: EditText
     private lateinit var logView: TextView
+    private lateinit var logsScroll: ScrollView
  private val refreshHandler = android.os.Handler(android.os.Looper.getMainLooper())
  private val refreshLogs = object : Runnable {
   override fun run() {
-   if (::logView.isInitialized) logView.text = prefs.getString("logs", "No logs yet.")
+   if (::logView.isInitialized) {
+    val latest = prefs.getString("logs", "No logs yet.") ?: "No logs yet."
+    if (logView.text.toString() != latest) { logView.text = latest; scrollLogsToEnd() }
+   }
    if (::status.isInitialized) status.text = prefs.getString("status", status.text.toString())
    if (::power.isInitialized) power.text = if (prefs.getBoolean("enabled", false)) "STOP TUNNEL" else "START TUNNEL"
    refreshHandler.postDelayed(this, 1000)
@@ -70,7 +74,8 @@ class MainActivity : ComponentActivity() {
             textSize = 11f; typeface = android.graphics.Typeface.MONOSPACE
             text = prefs.getString("logs", "No logs yet."); setTextIsSelectable(true); setPadding(10, 10, 10, 10)
         }
-        root.addView(ScrollView(this).apply { addView(logView); layoutParams = LinearLayout.LayoutParams(-1, 230) })
+        logsScroll = ScrollView(this).apply { isFillViewport = true; addView(logView); layoutParams = LinearLayout.LayoutParams(-1, 230) }
+        root.addView(logsScroll)
         val buttons = LinearLayout(this).apply { gravity = Gravity.CENTER }
         val copy = Button(this).apply { text = "COPY LOGS" }
         val clear = Button(this).apply { text = "CLEAR LOGS" }
@@ -157,5 +162,11 @@ class MainActivity : ComponentActivity() {
         status.text = prefs.getString("status", "Enter your Cloudflare Tunnel token to start the phone MCP server.")
         power.text = if (prefs.getBoolean("enabled", false)) "STOP TUNNEL" else "START TUNNEL"
         logView.text = prefs.getString("logs", "No logs yet.")
+        scrollLogsToEnd()
+    }
+
+    private fun scrollLogsToEnd() {
+        if (!::logsScroll.isInitialized) return
+        logsScroll.post { logsScroll.fullScroll(android.view.View.FOCUS_DOWN) }
     }
 }
