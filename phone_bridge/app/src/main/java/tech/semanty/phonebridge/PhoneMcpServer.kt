@@ -83,7 +83,7 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
         val contentType = session.headers["content-type"] ?: "absent"
         val contentLength = session.headers["content-length"] ?: "unknown"
         val hasAuthorization = !session.headers["authorization"].isNullOrBlank()
-        appendLog("REQ#$requestId START $method $path contentType=$contentType contentLength=$contentLength auth=\${if (hasAuthorization) "present" else "absent"}")
+        appendLog("REQ#$requestId START $method $path contentType=$contentType contentLength=$contentLength auth=${if (hasAuthorization) "present" else "absent"}")
         return try {
             val result = when {
                 session.method == Method.OPTIONS -> response(Response.Status.NO_CONTENT, "")
@@ -105,14 +105,14 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
                 addHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
                 addHeader("Access-Control-Expose-Headers", "MCP-Protocol-Version, Mcp-Session-Id")
             }
-            appendLog("REQ#$requestId END $method $path status=\${result.status.requestStatus} durationMs=\${System.currentTimeMillis() - started}")
+            appendLog("REQ#$requestId END $method $path status=${result.status.requestStatus} durationMs=${System.currentTimeMillis() - started}")
             result
         } catch (e: Exception) {
             val oauth = e as? OAuthFailure
             val description = e.message ?: "Unexpected request failure"
             val payload = if (oauth != null) JSONObject().put("error", oauth.oauthError).put("error_description", description)
                 else JSONObject().put("error", "invalid_request").put("error_description", description)
-            appendLog("REQ#$requestId ERROR $method $path status=400 type=\${e.javaClass.name} message=\${safeForLog(description)} stack=\${e.stackTrace.take(8).joinToString(" <- ") { it.className + "." + it.methodName + ":" + it.lineNumber }}")
+            appendLog("REQ#$requestId ERROR $method $path status=400 type=${e.javaClass.name} message=${safeForLog(description)} stack=${e.stackTrace.take(8).joinToString(" <- ") { it.className + "." + it.methodName + ":" + it.lineNumber }}")
             json(Response.Status.BAD_REQUEST, payload).apply {
                 addHeader("Access-Control-Allow-Origin", "*")
                 addHeader("Cache-Control", "no-store")
@@ -240,7 +240,7 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
         appendLog("OAuth TOKEN exchange entered")
         val p = form(session)
         val grant = p["grant_type"] ?: ""
-        appendLog("OAuth TOKEN parsed grantType=\${grant.ifBlank { "missing" }} fields=\${p.keys.sorted().joinToString(",")} (secret values redacted)")
+        appendLog("OAuth TOKEN parsed grantType=${grant.ifBlank { "missing" }} fields=${p.keys.sorted().joinToString(",")} (secret values redacted)")
         if (grant == "refresh_token") {
             val clientId = p["client_id"]?.takeIf { it.isNotBlank() } ?: throw OAuthFailure("invalid_request", "Missing client_id")
             val refresh = p["refresh_token"]?.takeIf { it.isNotBlank() } ?: throw OAuthFailure("invalid_request", "Missing refresh_token")
