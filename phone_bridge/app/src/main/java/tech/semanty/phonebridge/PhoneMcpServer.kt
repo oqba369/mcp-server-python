@@ -26,6 +26,7 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
     private val requests = ConcurrentHashMap<String, AuthRequest>()
     private val codes = ConcurrentHashMap<String, AuthCode>()
     private val tokens = ConcurrentHashMap<String, Access>()
+    private val refreshTokens = ConcurrentHashMap<String, Access>()
 
     override fun serve(session: IHTTPSession): Response {
         return try {
@@ -37,6 +38,7 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
                 session.uri == "/oauth/authorize" && session.method == Method.GET -> beginAuthorization(session)
                 session.uri == "/oauth/authorize/approve" && session.method == Method.POST -> approveAuthorization(session)
                 session.uri == "/oauth/token" && session.method == Method.POST -> exchangeToken(session)
+                session.uri == "/oauth/revoke" && session.method == Method.POST -> revokeToken(session)
                 session.uri == "/mcp" -> handleMcp(session)
                 else -> response(Response.Status.NOT_FOUND, "Not found")
             }.apply { addHeader("Access-Control-Allow-Origin", "*"); addHeader("Access-Control-Allow-Headers", "Authorization, Content-Type, MCP-Protocol-Version"); addHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS") }
@@ -64,6 +66,8 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
         .put("token_endpoint_auth_methods_supported", JSONArray().put("none"))
         .put("scopes_supported", JSONArray().put("mcp"))
         .put("client_id_metadata_document_supported", false)
+        .put("revocation_endpoint", "$issuer/oauth/revoke")
+        .put("revocation_endpoint_auth_methods_supported", JSONArray().put("none"))
 
     private fun registerClient(session: IHTTPSession): Response {
         val body = body(session)
@@ -107,7 +111,12 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
     private fun exchangeToken(session: IHTTPSession): Response {
         val p = form(session)
         val grant = p["grant_type"] ?: ""
-        if (grant == "refresh_token") return json(Response.Status.BAD_REQUEST, JSONObject().put("error", "unsupported_grant_type").put("error_description", "Reconnect through the authorization page to obtain a fresh grant."))
+        if (grant == "refresh_token") {
+            val clientId = p["client_id"] ?: throw IllegalArgumentException("Missing client_id")
+            val old = p["refresh_token"]?.let { refreshTokens.remove(it) } ?: return json(Response.Status.BAD_REQUEST, JSONObject().put("error", "invalid_grant"))
+            require(old.clientId == clientId) { "Client mismatch" }
+            return issueTokenPair(clientId, old.scope, old.resource)
+        }
         require(grant == "authorization_code") { "Unsupported grant_type" }
         val clientId = p["client_id"] ?: throw IllegalArgumentException("Missing client_id")
         val code = p["code"] ?: throw IllegalArgumentException("Missing code")
@@ -119,9 +128,25 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
         val digest = MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.US_ASCII))
         val computed = Base64.getUrlEncoder().withoutPadding().encodeToString(digest)
         require(MessageDigest.isEqual(computed.toByteArray(), saved.challenge.toByteArray())) { "PKCE verification failed" }
-        val token = randomToken(48)
-        tokens[token] = Access(clientId, saved.scope, saved.resource, System.currentTimeMillis() / 1000 + 3600)
-        return json(Response.Status.OK, JSONObject().put("access_token", token).put("token_type", "Bearer").put("expires_in", 3600).put("scope", saved.scope))
+        return issueTokenPair(clientId, saved.scope, saved.resource)
+    }
+
+    private fun issueTokenPair(clientId: String, scope: String, tokenResource: String): Response {
+        val expires = System.currentTimeMillis() / 1000 + 3600
+        val accessToken = randomToken(48)
+        val refreshToken = randomToken(56)
+        val grant = Access(clientId, scope, tokenResource, expires)
+        tokens[accessToken] = grant
+        refreshTokens[refreshToken] = grant
+        return json(Response.Status.OK, JSONObject().put("access_token", accessToken).put("token_type", "Bearer").put("expires_in", 3600).put("refresh_token", refreshToken).put("scope", scope))
+    }
+
+    private fun revokeToken(session: IHTTPSession): Response {
+        val p = form(session)
+        val token = p["token"] ?: ""
+        tokens.remove(token)
+        refreshTokens.remove(token)
+        return response(Response.Status.OK, "")
     }
 
     private fun handleMcp(session: IHTTPSession): Response {
