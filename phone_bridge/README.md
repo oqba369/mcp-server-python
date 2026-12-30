@@ -11,6 +11,18 @@ The Android phone hosts the MCP server locally and exposes it through the existi
 - No manually configured MCP bearer token. OAuth access tokens are issued automatically after approval.
 - Authorization codes are short-lived and single-use; access tokens expire after one hour.
 
+## Owner password for new OAuth connections
+
+Before approving a new MCP connection, the phone-hosted authorization page asks for the owner's password. Set or change it in the Phone MCP Bridge app under **NEW MCP CONNECTIONS — OWNER PASSWORD**.
+
+- Passwords are stored only as salted PBKDF2-HMAC-SHA256 hashes (210,000 iterations); plaintext passwords are never persisted.
+- Three consecutive incorrect attempts from the same source lock that source for one hour. Attempt counters and lockout deadlines are synchronously stored in the app's private preferences and survive app/process restarts. Source identifiers are one-way hashed before storage.
+- Approve/Deny controls are shown only after password verification. The server requires a short-lived, single-use approval ticket bound to the exact OAuth request and source; tickets are held in memory and invalidated by a server restart.
+- Dynamic client registration does not grant access. Every new authorization request must pass the password gate. OAuth authorization-code, PKCE S256, redirect URI validation, token exchange, and refresh-token rotation remain in place.
+- Existing authorized access/refresh tokens are preserved across an in-place app update so an already connected ChatGPT client can continue. This does not retroactively revoke any existing third-party grant.
+
+The password must be configured locally on the phone. If it has not been set, new approvals fail closed.
+
 ## Android setup
 1. Paste the Cloudflare Tunnel token into the app.
 2. Select the shared folder the MCP tools may read.
