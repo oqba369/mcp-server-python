@@ -18,7 +18,7 @@ class BridgeService : Service() {
  private val prefs by lazy { getSharedPreferences("bridge",MODE_PRIVATE) }
  private fun log(message:String) {
   val stamp=SimpleDateFormat("HH:mm:ss",Locale.US).format(Date())
-  val secrets=listOf(prefs.getString("cloudflare_token","") ?: "",prefs.getString("bearer_token","") ?: "").filter { it.isNotEmpty() }
+  val secrets=listOf(prefs.getString("cloudflare_token","") ?: "").filter { it.isNotEmpty() }
   var safe=message
   secrets.forEach { safe=safe.replace(it,"[secret-redacted]") }
   synchronized(this) { val old=prefs.getString("logs","") ?: ""; prefs.edit().putString("logs",(old+"[$stamp] $safe\n").takeLast(60000)).apply() }
