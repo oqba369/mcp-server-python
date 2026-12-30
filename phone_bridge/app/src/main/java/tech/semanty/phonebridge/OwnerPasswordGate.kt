@@ -32,6 +32,7 @@ internal class OwnerPasswordGate(
     private val nowMillis: () -> Long = { System.currentTimeMillis() },
     private val secureRandom: SecureRandom = SecureRandom()
 ) {
+    private val sourceLocks = ConcurrentHashMap<String, Any>()
     enum class Status { SUCCESS, INCORRECT, LOCKED, NOT_CONFIGURED }
 
     data class Verification(
@@ -67,43 +68,45 @@ internal class OwnerPasswordGate(
         }
 
         val source = sourceFingerprint(sourceIdentity)
-        val failuresKey = FAILURES_PREFIX + source
-        val lockedKey = LOCKED_UNTIL_PREFIX + source
-        val now = nowMillis()
-        val lockedUntil = store.get(lockedKey)?.toLongOrNull() ?: 0L
+        return synchronized(sourceLocks.computeIfAbsent(source) { Any() }) {
+            val failuresKey = FAILURES_PREFIX + source
+            val lockedKey = LOCKED_UNTIL_PREFIX + source
+            val now = nowMillis()
+            val lockedUntil = store.get(lockedKey)?.toLongOrNull() ?: 0L
 
-        if (lockedUntil > now) {
-            return Verification(Status.LOCKED, lockedUntilMillis = lockedUntil)
-        }
+            if (lockedUntil > now) {
+                return@synchronized Verification(Status.LOCKED, lockedUntilMillis = lockedUntil)
+            }
 
-        var failures = store.get(failuresKey)?.toIntOrNull()?.coerceAtLeast(0) ?: 0
-        if (lockedUntil != 0L) {
-            failures = 0
-            store.update(mapOf(failuresKey to "0"), setOf(lockedKey))
-        }
+            var failures = store.get(failuresKey)?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+            if (lockedUntil != 0L) {
+                failures = 0
+                store.update(mapOf(failuresKey to "0"), setOf(lockedKey))
+            }
 
-        val salt = decode(encodedSalt)
-        val expectedHash = decode(encodedHash)
-        val iterations = store.get(PASSWORD_ITERATIONS_KEY)?.toIntOrNull()
-            ?.takeIf { it in MIN_PBKDF2_ITERATIONS..MAX_PBKDF2_ITERATIONS }
-            ?: PBKDF2_ITERATIONS
-        val actualHash = derive(password, salt, iterations)
+            val salt = decode(encodedSalt)
+            val expectedHash = decode(encodedHash)
+            val iterations = store.get(PASSWORD_ITERATIONS_KEY)?.toIntOrNull()
+                ?.takeIf { it in MIN_PBKDF2_ITERATIONS..MAX_PBKDF2_ITERATIONS }
+                ?: PBKDF2_ITERATIONS
+            val actualHash = derive(password, salt, iterations)
 
-        if (MessageDigest.isEqual(expectedHash, actualHash)) {
-            store.update(mapOf(failuresKey to "0"), setOf(lockedKey))
-            return Verification(Status.SUCCESS)
-        }
+            if (MessageDigest.isEqual(expectedHash, actualHash)) {
+                store.update(mapOf(failuresKey to "0"), setOf(lockedKey))
+                return@synchronized Verification(Status.SUCCESS)
+            }
 
-        failures += 1
-        return if (failures >= MAX_ATTEMPTS) {
-            val until = now + LOCKOUT_MILLIS
-            store.update(
-                mapOf(failuresKey to MAX_ATTEMPTS.toString(), lockedKey to until.toString())
-            )
-            Verification(Status.LOCKED, lockedUntilMillis = until)
-        } else {
-            store.update(mapOf(failuresKey to failures.toString()))
-            Verification(Status.INCORRECT, attemptsRemaining = MAX_ATTEMPTS - failures)
+            failures += 1
+            if (failures >= MAX_ATTEMPTS) {
+                val until = now + LOCKOUT_MILLIS
+                store.update(
+                    mapOf(failuresKey to MAX_ATTEMPTS.toString(), lockedKey to until.toString())
+                )
+                Verification(Status.LOCKED, lockedUntilMillis = until)
+            } else {
+                store.update(mapOf(failuresKey to failures.toString()))
+                Verification(Status.INCORRECT, attemptsRemaining = MAX_ATTEMPTS - failures)
+            }
         }
     }
 
