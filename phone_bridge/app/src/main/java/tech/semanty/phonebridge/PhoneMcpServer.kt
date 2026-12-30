@@ -388,62 +388,131 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
     private fun response(status: Response.Status, message: String) = newFixedLengthResponse(status, "text/plain; charset=utf-8", message)
     private fun rpcError(id: Any?, code: Int, message: String) = json(Response.Status.OK, JSONObject().put("jsonrpc", "2.0").put("id", id).put("error", JSONObject().put("code", code).put("message", message)))
     private fun schema(description: String) = JSONObject().put("type", "string").put("description", description)
-    private fun tool(name: String, description: String, props: JSONObject) = JSONObject().put("name", name).put("description", description).put("inputSchema", JSONObject().put("type", "object").put("properties", props).put("required", JSONArray()))
+    private fun numSchema(description: String) = JSONObject().put("type", "number").put("description", description)
+    private fun tool(name: String, description: String, props: JSONObject) : JSONObject {
+        val required = when (name) {
+            "phone_read_text_file", "phone_read_file_base64" -> JSONArray().put("path")
+            "phone_push_file" -> JSONArray().put("path").put("base64")
+            "phone_shell_exec", "phone_root_exec" -> JSONArray().put("command")
+            "phone_tap" -> JSONArray().put("x").put("y")
+            "phone_swipe" -> JSONArray().put("x1").put("y1").put("x2").put("y2")
+            "phone_type_text" -> JSONArray().put("text")
+            "phone_key" -> JSONArray().put("key")
+            "phone_launch_app" -> JSONArray().put("package_name")
+            else -> JSONArray()
+        }
+        return JSONObject().put("name",name).put("description",description)
+            .put("inputSchema",JSONObject().put("type","object").put("properties",props).put("required",required))
+    }
     private fun toolsList() = JSONObject().put("tools", JSONArray()
-        .put(tool("phone_status", "Get phone model and Android version", JSONObject()))
-        .put(tool("phone_list_files", "List files in selected shared folder", JSONObject().put("path", schema("Relative folder path; empty for root"))))
-        .put(tool("phone_read_text_file", "Read a UTF-8 text file (up to 200 KB)", JSONObject().put("path", schema("Relative file path"))))
-        .put(tool("phone_read_file_base64", "Read a file as base64 (up to 5 MB)", JSONObject().put("path", schema("Relative file path"))))
-        .put(tool("phone_screenshot", "Capture the current phone screen as PNG. Requires remote root tools enabled in the app.", JSONObject()))
-        .put(tool("phone_root_exec", "Run a limited set of read-only device diagnostics through Magisk su. Requires remote root tools enabled in the app.", JSONObject().put("command", schema("Allowed examples: id, getprop ro.product.model, df -h /data, ip addr, ip route, dumpsys battery, wm size, wm density, uptime, free -h")))))
+        .put(tool("phone_status","Get phone model, Android version and service status",JSONObject()))
+        .put(tool("phone_list_files","List files inside the user-selected shared folder",JSONObject().put("path",schema("Relative folder path; empty for root"))))
+        .put(tool("phone_read_text_file","Read a UTF-8 file inside the selected shared folder (200 KB maximum)",JSONObject().put("path",schema("Relative file path"))))
+        .put(tool("phone_read_file_base64","Read a file inside the selected shared folder as base64 (5 MB maximum)",JSONObject().put("path",schema("Relative file path"))))
+        .put(tool("phone_push_file","Write a base64 file into the selected shared folder (2 MB maximum); requires remote file writes enabled",JSONObject().put("path",schema("Relative destination file path")).put("base64",schema("Base64 file contents"))))
+        .put(tool("phone_screenshot","Capture the current phone screen as PNG using Magisk; requires remote root tools enabled",JSONObject()))
+        .put(tool("phone_shell_exec","Run allowlisted read-only Android diagnostics as the app user",JSONObject().put("command",schema("Allowed: id, uptime, df -h /data, ip addr, ip route, dumpsys battery, wm size, wm density, getprop PROPERTY"))))
+        .put(tool("phone_root_exec","Run allowlisted read-only Android diagnostics through Magisk su; requires remote root tools enabled",JSONObject().put("command",schema("Allowed read-only device diagnostic command"))))
+        .put(tool("phone_logcat","Read a bounded recent Android logcat snapshot",JSONObject()))
+        .put(tool("phone_ui_tree","Read the visible accessibility tree; requires remote screen interaction and Accessibility Service enabled",JSONObject()))
+        .put(tool("phone_tap","Tap screen coordinates; requires remote screen interaction enabled",JSONObject().put("x",numSchema("X pixel coordinate")).put("y",numSchema("Y pixel coordinate"))))
+        .put(tool("phone_swipe","Swipe between screen coordinates; requires remote screen interaction enabled",JSONObject().put("x1",numSchema("Start X")).put("y1",numSchema("Start Y")).put("x2",numSchema("End X")).put("y2",numSchema("End Y")).put("duration_ms",numSchema("Duration 100–2000 ms"))))
+        .put(tool("phone_type_text","Enter text into the focused field; requires remote screen interaction enabled",JSONObject().put("text",schema("Text, maximum 2000 characters"))))
+        .put(tool("phone_key","Send BACK, HOME, RECENTS, NOTIFICATIONS or QUICK_SETTINGS",JSONObject().put("key",schema("Supported navigation action"))))
+        .put(tool("phone_launch_app","Launch an installed app by package name",JSONObject().put("package_name",schema("Installed Android package name")))))
     private fun callTool(name: String, args: JSONObject): JSONObject {
-        val data = when (name) {
-            "phone_status" -> JSONObject().put("model", Build.MODEL).put("manufacturer", Build.MANUFACTURER).put("android", Build.VERSION.RELEASE).put("server", "running")
-            "phone_list_files" -> listFiles(args.optString("path", ""))
-            "phone_read_text_file" -> JSONObject().put("text", readBytes(args.getString("path"), 200000).toString(Charsets.UTF_8).take(20000))
-            "phone_read_file_base64" -> JSONObject().put("base64", Base64.getEncoder().encodeToString(readBytes(args.getString("path"), 5000000)))
+        val data = when(name) {
+            "phone_status" -> JSONObject().put("model",Build.MODEL).put("manufacturer",Build.MANUFACTURER).put("android",Build.VERSION.RELEASE).put("server","running")
+            "phone_list_files" -> listFiles(args.optString("path",""))
+            "phone_read_text_file" -> JSONObject().put("text",readBytes(args.getString("path"),200000).toString(Charsets.UTF_8).take(20000))
+            "phone_read_file_base64" -> JSONObject().put("base64",Base64.getEncoder().encodeToString(readBytes(args.getString("path"),5000000)))
+            "phone_push_file" -> pushFile(args.getString("path"),args.getString("base64"))
             "phone_screenshot" -> return screenshotResult()
-            "phone_root_exec" -> rootDiagnostic(args.optString("command"))
+            "phone_root_exec" -> rootDiagnostic(args.getString("command"),true)
+            "phone_shell_exec" -> rootDiagnostic(args.getString("command"),false)
+            "phone_logcat" -> JSONObject().put("text",readLogcat())
+            "phone_ui_tree" -> JSONObject().put("tree",accessibilityService().tree())
+            "phone_tap" -> {
+                requireRemoteUiEnabled()
+                val x=args.getDouble("x").toFloat(); val y=args.getDouble("y").toFloat()
+                check(x>=0 && y>=0 && x<resources.displayMetrics.widthPixels && y<resources.displayMetrics.heightPixels) { "Tap coordinates outside screen." }
+                JSONObject().put("success",accessibilityService().tap(x,y))
+            }
+            "phone_swipe" -> {
+                val x1=args.getDouble("x1").toFloat(); val y1=args.getDouble("y1").toFloat()
+                val x2=args.getDouble("x2").toFloat(); val y2=args.getDouble("y2").toFloat()
+                val w=resources.displayMetrics.widthPixels; val h=resources.displayMetrics.heightPixels
+                require(listOf(x1,x2).all { it>=0 && it<w } && listOf(y1,y2).all { it>=0 && it<h }) { "Swipe coordinates outside screen." }
+                JSONObject().put("success",accessibilityService().swipe(x1,y1,x2,y2,args.optLong("duration_ms",500).coerceIn(100,2000)))
+            }
+            "phone_type_text" -> JSONObject().put("success",accessibilityService().typeText(args.getString("text")))
+            "phone_key" -> JSONObject().put("success",accessibilityService().press(args.getString("key")))
+            "phone_launch_app" -> {
+                requireRemoteUiEnabled()
+                val pkg=args.getString("package_name")
+                require(pkg.matches(Regex("[A-Za-z0-9_.]+"))) { "Invalid package name." }
+                val intent=context.packageManager.getLaunchIntentForPackage(pkg) ?: error("No launchable installed app: $pkg")
+                intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK); context.startActivity(intent)
+                JSONObject().put("launched",pkg)
+            }
             else -> throw IllegalArgumentException("Unknown tool: $name")
         }
-        return JSONObject().put("content", JSONArray().put(JSONObject().put("type", "text").put("text", data.toString())))
+        return JSONObject().put("content",JSONArray().put(JSONObject().put("type","text").put("text",data.toString())))
     }
-    private fun requireRemoteRootEnabled() {
-        check(prefs.getBoolean("remote_root_tools_enabled", false)) {
-            "Remote root tools are disabled. Enable them in the app's ROOT ACCESS section first."
-        }
+    private fun requireRemoteRootEnabled() = check(prefs.getBoolean("remote_root_tools_enabled",false)) { "Remote root tools are disabled in the app." }
+    private fun requireRemoteUiEnabled() = check(prefs.getBoolean("remote_ui_enabled",false)) { "Remote screen interaction is disabled in the app." }
+    private fun accessibilityService(): PhoneControlAccessibilityService {
+        requireRemoteUiEnabled()
+        return PhoneControlAccessibilityService.active ?: error("Enable Phone MCP in Android Accessibility settings first.")
     }
-
-    private fun rootDiagnostic(command: String): JSONObject {
-        requireRemoteRootEnabled()
-        val allowed = command == "id" || command == "ip addr" || command == "ip route" ||
-            command == "dumpsys battery" || command == "wm size" || command == "wm density" ||
-            command == "uptime" || command == "free -h" || command == "df -h /data" ||
-            command.matches(Regex("getprop [A-Za-z0-9._]+"))
+    private fun rootDiagnostic(command:String, root:Boolean):JSONObject {
+        if(root) requireRemoteRootEnabled()
+        val allowed=command=="id" || command=="ip addr" || command=="ip route" || command=="dumpsys battery" ||
+            command=="wm size" || command=="wm density" || command=="uptime" || command=="free -h" ||
+            command=="df -h /data" || command.matches(Regex("getprop [A-Za-z0-9._]+"))
         require(allowed) { "Command is not in the read-only diagnostic allowlist." }
-        val process = ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
-        val output = process.inputStream.bufferedReader().use { it.readText().take(12000) }
-        val finished = process.waitFor(8, TimeUnit.SECONDS)
-        if (!finished) { process.destroyForcibly(); error("Root diagnostic timed out after 8 seconds.") }
-        val exit = process.exitValue()
-        appendLog("REMOTE ROOT diagnostic command=" + command + " exit=" + exit + " outputChars=" + output.length)
-        return JSONObject().put("command", command).put("exit_code", exit).put("output", output)
+        val parts=command.split(" ")
+        val process=if(root) ProcessBuilder("su","-c",command).redirectErrorStream(true).start()
+            else ProcessBuilder(*parts.toTypedArray()).redirectErrorStream(true).start()
+        if(!process.waitFor(8,TimeUnit.SECONDS)){process.destroyForcibly();error("Diagnostic timed out.")}
+        val output=process.inputStream.bufferedReader().use { it.readText().take(12000) }
+        appendLog((if(root) "REMOTE ROOT" else "REMOTE APP-USER")+" diagnostic command=$command exit="+process.exitValue())
+        return JSONObject().put("mode",if(root) "magisk" else "app-user").put("command",command).put("exit_code",process.exitValue()).put("output",output)
     }
-
-    private fun screenshotResult(): JSONObject {
+    private fun readLogcat():String {
+        val process=ProcessBuilder("logcat","-d","-t","300").redirectErrorStream(true).start()
+        if(!process.waitFor(5,TimeUnit.SECONDS)){process.destroyForcibly();error("Logcat timed out.")}
+        return process.inputStream.bufferedReader().use { it.readText().takeLast(24000) }
+            .replace(Regex("(?i)Bearer\\\\s+[^\\\\s]+"),"Bearer [redacted]")
+            .replace(Regex("(?i)(token|secret|password)=([^&\\\\s]+)"),"$1=[redacted]")
+    }
+    private fun pushFile(path:String, encoded:String):JSONObject {
+        check(prefs.getBoolean("remote_file_write_enabled",false)) { "Remote file writes are disabled in the app." }
+        require(encoded.length<=2800000) { "Encoded file exceeds 2 MB limit." }
+        val bytes=Base64.getDecoder().decode(encoded); require(bytes.size<=2000000) { "File exceeds 2 MB limit." }
+        require(path.isNotBlank() && !path.endsWith("/")) { "Destination file path required." }
+        val name=path.substringAfterLast('/'); require(name.isNotBlank() && !name.contains("..")) { "Invalid file name." }
+        val parent=resolve(path.substringBeforeLast('/',""))
+        val ext=name.substringAfterLast('.', "").lowercase()
+        val mime=android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+        val target=DocumentsContract.createDocument(context.contentResolver,parent,mime,name) ?: error("Could not create file.")
+        context.contentResolver.openOutputStream(target,"w").use { out -> requireNotNull(out) { "Cannot open destination." }; out.write(bytes); out.flush() }
+        appendLog("REMOTE FILE write path=$path bytes="+bytes.size)
+        return JSONObject().put("path",path).put("bytes_written",bytes.size)
+    }
+    private fun readLogcatUnusedMarker() = Unit
+    private fun screenshotResult():JSONObject {
         requireRemoteRootEnabled()
-        val process = ProcessBuilder("su", "-c", "screencap -p").start()
-        val bytes = process.inputStream.use { input ->
-            val out = ByteArrayOutputStream(); val buffer = ByteArray(8192); var total = 0
-            while (true) { val count = input.read(buffer); if (count < 0) break; total += count; require(total <= 8000000) { "Screenshot exceeds 8 MB limit." }; out.write(buffer, 0, count) }
+        val process=ProcessBuilder("su","-c","screencap -p").start()
+        if(!process.waitFor(8,TimeUnit.SECONDS)){process.destroyForcibly();error("Screenshot timed out.")}
+        val bytes=process.inputStream.use { input ->
+            val out=ByteArrayOutputStream(); val buffer=ByteArray(8192); var total=0
+            while(true){val n=input.read(buffer);if(n<0)break;total+=n;require(total<=8000000){"Screenshot exceeds 8 MB."};out.write(buffer,0,n)}
             out.toByteArray()
         }
-        val finished = process.waitFor(8, TimeUnit.SECONDS)
-        if (!finished) { process.destroyForcibly(); error("Screenshot capture timed out.") }
-        require(process.exitValue() == 0 && bytes.isNotEmpty()) { "Magisk screenshot capture failed (exit " + process.exitValue() + ")." }
-        appendLog("REMOTE ROOT screenshot captured bytes=" + bytes.size)
-        val imageBlock = JSONObject().put("type", "image").put("data", Base64.getEncoder().encodeToString(bytes)).put("mimeType", "image/png")
-        return JSONObject().put("content", JSONArray().put(imageBlock))
+        require(process.exitValue()==0 && bytes.isNotEmpty()) { "Screenshot failed, exit="+process.exitValue() }
+        appendLog("REMOTE ROOT screenshot bytes="+bytes.size)
+        return JSONObject().put("content",JSONArray().put(JSONObject().put("type","image").put("data",Base64.getEncoder().encodeToString(bytes)).put("mimeType","image/png")))
     }
 
     private fun root() = Uri.parse(prefs.getString("folder_uri", null) ?: error("Select a shared folder in the app."))
