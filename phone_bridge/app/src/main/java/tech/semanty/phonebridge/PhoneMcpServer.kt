@@ -14,6 +14,7 @@ import java.security.SecureRandom
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.TimeUnit
 
 class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD("127.0.0.1", port) {
     private val prefs = context.getSharedPreferences("bridge", Context.MODE_PRIVATE)
@@ -392,17 +393,59 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
         .put(tool("phone_status", "Get phone model and Android version", JSONObject()))
         .put(tool("phone_list_files", "List files in selected shared folder", JSONObject().put("path", schema("Relative folder path; empty for root"))))
         .put(tool("phone_read_text_file", "Read a UTF-8 text file (up to 200 KB)", JSONObject().put("path", schema("Relative file path"))))
-        .put(tool("phone_read_file_base64", "Read a file as base64 (up to 5 MB)", JSONObject().put("path", schema("Relative file path")))))
+        .put(tool("phone_read_file_base64", "Read a file as base64 (up to 5 MB)", JSONObject().put("path", schema("Relative file path"))))
+        .put(tool("phone_screenshot", "Capture the current phone screen as PNG. Requires remote root tools enabled in the app.", JSONObject()))
+        .put(tool("phone_root_exec", "Run a limited set of read-only device diagnostics through Magisk su. Requires remote root tools enabled in the app.", JSONObject().put("command", schema("Allowed examples: id, getprop ro.product.model, df -h /data, ip addr, ip route, dumpsys battery, wm size, wm density, uptime, free -h")))))
     private fun callTool(name: String, args: JSONObject): JSONObject {
         val data = when (name) {
             "phone_status" -> JSONObject().put("model", Build.MODEL).put("manufacturer", Build.MANUFACTURER).put("android", Build.VERSION.RELEASE).put("server", "running")
             "phone_list_files" -> listFiles(args.optString("path", ""))
             "phone_read_text_file" -> JSONObject().put("text", readBytes(args.getString("path"), 200000).toString(Charsets.UTF_8).take(20000))
             "phone_read_file_base64" -> JSONObject().put("base64", Base64.getEncoder().encodeToString(readBytes(args.getString("path"), 5000000)))
+            "phone_screenshot" -> return screenshotResult()
+            "phone_root_exec" -> rootDiagnostic(args.optString("command"))
             else -> throw IllegalArgumentException("Unknown tool: $name")
         }
         return JSONObject().put("content", JSONArray().put(JSONObject().put("type", "text").put("text", data.toString())))
     }
+    private fun requireRemoteRootEnabled() {
+        check(prefs.getBoolean("remote_root_tools_enabled", false)) {
+            "Remote root tools are disabled. Enable them in the app's ROOT ACCESS section first."
+        }
+    }
+
+    private fun rootDiagnostic(command: String): JSONObject {
+        requireRemoteRootEnabled()
+        val allowed = command == "id" || command == "ip addr" || command == "ip route" ||
+            command == "dumpsys battery" || command == "wm size" || command == "wm density" ||
+            command == "uptime" || command == "free -h" || command == "df -h /data" ||
+            command.matches(Regex("getprop [A-Za-z0-9._]+"))
+        require(allowed) { "Command is not in the read-only diagnostic allowlist." }
+        val process = ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
+        val output = process.inputStream.bufferedReader().use { it.readText().take(12000) }
+        val finished = process.waitFor(8, TimeUnit.SECONDS)
+        if (!finished) { process.destroyForcibly(); error("Root diagnostic timed out after 8 seconds.") }
+        val exit = process.exitValue()
+        appendLog("REMOTE ROOT diagnostic command=" + command + " exit=" + exit + " outputChars=" + output.length)
+        return JSONObject().put("command", command).put("exit_code", exit).put("output", output)
+    }
+
+    private fun screenshotResult(): JSONObject {
+        requireRemoteRootEnabled()
+        val process = ProcessBuilder("su", "-c", "screencap -p").start()
+        val bytes = process.inputStream.use { input ->
+            val out = ByteArrayOutputStream(); val buffer = ByteArray(8192); var total = 0
+            while (true) { val count = input.read(buffer); if (count < 0) break; total += count; require(total <= 8000000) { "Screenshot exceeds 8 MB limit." }; out.write(buffer, 0, count) }
+            out.toByteArray()
+        }
+        val finished = process.waitFor(8, TimeUnit.SECONDS)
+        if (!finished) { process.destroyForcibly(); error("Screenshot capture timed out.") }
+        require(process.exitValue() == 0 && bytes.isNotEmpty()) { "Magisk screenshot capture failed (exit " + process.exitValue() + ")." }
+        appendLog("REMOTE ROOT screenshot captured bytes=" + bytes.size)
+        val imageBlock = JSONObject().put("type", "image").put("data", Base64.getEncoder().encodeToString(bytes)).put("mimeType", "image/png")
+        return JSONObject().put("content", JSONArray().put(imageBlock))
+    }
+
     private fun root() = Uri.parse(prefs.getString("folder_uri", null) ?: error("Select a shared folder in the app."))
     private fun resolve(path: String): Uri {
         require(!path.startsWith("/") && !path.split("/").contains("..")) { "Invalid relative path" }
