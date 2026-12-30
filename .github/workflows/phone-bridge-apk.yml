@@ -1,3 +1,4 @@
+# Android2 APK workflow: stable signing key generation and cache
 name: Phone MCP - Cloudflare Tunnel APK
 concurrency:
  group: phone-mcp-apk-${{ github.ref }}
