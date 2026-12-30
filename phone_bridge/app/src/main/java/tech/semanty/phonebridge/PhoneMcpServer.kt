@@ -452,7 +452,8 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
             "phone_swipe" -> {
                 val x1=args.getDouble("x1").toFloat(); val y1=args.getDouble("y1").toFloat()
                 val x2=args.getDouble("x2").toFloat(); val y2=args.getDouble("y2").toFloat()
-                val w=context.resources.displayMetrics.widthPixels; val h=context.resources.displayMetrics.heightPixels                require(listOf(x1,x2).all { it>=0 && it<w } && listOf(y1,y2).all { it>=0 && it<h }) { "Swipe coordinates outside screen." }
+                val w=context.resources.displayMetrics.widthPixels; val h=context.resources.displayMetrics.heightPixels
+                require(listOf(x1,x2).all { it>=0 && it<w } && listOf(y1,y2).all { it>=0 && it<h }) { "Swipe coordinates outside screen." }
                 JSONObject().put("success",accessibilityService().swipe(x1,y1,x2,y2,args.optLong("duration_ms",500).coerceIn(100,2000)))
             }
             "phone_type_text" -> JSONObject().put("success",accessibilityService().typeText(args.getString("text")))
