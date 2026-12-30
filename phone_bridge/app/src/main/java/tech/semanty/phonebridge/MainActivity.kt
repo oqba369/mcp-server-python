@@ -22,7 +22,7 @@ class MainActivity : ComponentActivity() {
  private val refreshLogs = object : Runnable {
   override fun run() {
    if (::logView.isInitialized) {
-    val latest = prefs.getString("logs", "No logs yet.") ?: "No logs yet."
+    val latest = (prefs.getString("logs", "No logs yet.") ?: "No logs yet.").takeLast(12000)
     if (logView.text.toString() != latest) { logView.text = latest; scrollLogsToEnd() }
    }
    if (::status.isInitialized) status.text = prefs.getString("status", status.text.toString())
@@ -46,7 +46,7 @@ class MainActivity : ComponentActivity() {
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(24, 24, 24, 24)
         }
-        root.addView(TextView(this).apply { text = "PHONE MCP"; textSize = 23f; gravity = Gravity.CENTER })
+        root.addView(TextView(this).apply { text = "ANDROID2 PHONE MCP"; textSize = 23f; gravity = Gravity.CENTER })
         root.addView(TextView(this).apply { text = "CLOUDFLARE TUNNEL"; textSize = 13f; gravity = Gravity.CENTER })
         tunnelToken = EditText(this).apply { hint = "Cloudflare Tunnel Token"; setText(prefs.getString("cloudflare_token", "")); setSingleLine(true); inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD }
         root.addView(tunnelToken)
@@ -98,7 +98,7 @@ class MainActivity : ComponentActivity() {
         root.addView(TextView(this).apply { text = "LOGS"; textSize = 17f })
         logView = TextView(this).apply {
             textSize = 11f; typeface = android.graphics.Typeface.MONOSPACE
-            text = prefs.getString("logs", "No logs yet."); setTextIsSelectable(true); setPadding(10, 10, 10, 10)
+            text = (prefs.getString("logs", "No logs yet.") ?: "No logs yet.").takeLast(12000); setTextIsSelectable(true); setPadding(10, 10, 10, 10)
         }
         logsScroll = ScrollView(this).apply { isFillViewport = true; addView(logView); layoutParams = LinearLayout.LayoutParams(-1, 230) }
         root.addView(logsScroll)
@@ -169,11 +169,11 @@ class MainActivity : ComponentActivity() {
         val stamp = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.US).format(java.util.Date())
         val updated = synchronized(prefs) {
             val old = prefs.getString("logs", "") ?: ""
-            (old + "[" + stamp + "] [APP] " + message + "\n").takeLast(150000).also {
+            (old + "[" + stamp + "] [APP] " + message + "\n").takeLast(30000).also {
                 prefs.edit().putString("logs", it).apply()
             }
         }
-        runOnUiThread { logView.text = updated; scrollLogsToEnd() }
+        runOnUiThread { logView.text = updated.takeLast(12000); scrollLogsToEnd() }
     }
 
     private fun saveConfig() {
@@ -190,7 +190,7 @@ class MainActivity : ComponentActivity() {
         endpoint.text = endpointText()
         status.text = prefs.getString("status", "Enter your Cloudflare Tunnel token to start the phone MCP server.")
         power.text = if (prefs.getBoolean("enabled", false)) "STOP TUNNEL" else "START TUNNEL"
-        logView.text = prefs.getString("logs", "No logs yet.")
+        logView.text = (prefs.getString("logs", "No logs yet.") ?: "No logs yet.").takeLast(12000)
         scrollLogsToEnd()
     }
 

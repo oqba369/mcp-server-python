@@ -145,7 +145,7 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
         val stamp = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.US).format(java.util.Date())
         synchronized(prefs) {
             val old = prefs.getString("logs", "") ?: ""
-            prefs.edit().putString("logs", (old + "[$stamp] [MCP] $message\n").takeLast(150000)).apply()
+            prefs.edit().putString("logs", (old + "[$stamp] [MCP] $message\n").takeLast(30000)).apply()
         }
     }
 
@@ -450,6 +450,7 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
                 JSONObject().put("success",accessibilityService().tap(x,y))
             }
             "phone_swipe" -> {
+                requireRemoteUiEnabled()
                 val x1=args.getDouble("x1").toFloat(); val y1=args.getDouble("y1").toFloat()
                 val x2=args.getDouble("x2").toFloat(); val y2=args.getDouble("y2").toFloat()
                 val w=context.resources.displayMetrics.widthPixels; val h=context.resources.displayMetrics.heightPixels

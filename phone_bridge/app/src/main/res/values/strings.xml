@@ -1,1 +1,3 @@
-<resources><string name="accessibility_service_description">Allows the Phone MCP app to inspect the visible UI and perform user-authorized taps, swipes and text entry.</string></resources>
+<resources>
+    <string name="app_name">Android2 Phone MCP</string>
+    <color name="ic_launcher_background">#07152F</color><string name="accessibility_service_description">Allows the Phone MCP app to inspect the visible UI and perform user-authorized taps, swipes and text entry.</string></resources>

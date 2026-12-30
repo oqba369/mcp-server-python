@@ -27,13 +27,13 @@ class BridgeService : Service() {
   secrets.forEach { safe=safe.replace(it,"[secret-redacted]") }
   safe=safe.replace(Regex("(?i)Bearer\\s+[^\\s]+"),"Bearer [redacted]")
       .replace(Regex("(?i)(access_token|refresh_token|client_secret|code_verifier|token)=([^&\\s]+)"),"\$1=[redacted]")
-  synchronized(prefs) { val old=prefs.getString("logs","") ?: ""; prefs.edit().putString("logs",(old+"[$stamp] [SERVICE] $safe\n").takeLast(150000)).apply() }
+  synchronized(prefs) { val old=prefs.getString("logs","") ?: ""; prefs.edit().putString("logs",(old+"[$stamp] [SERVICE] $safe\n").takeLast(30000)).apply() }
  }
  override fun onCreate() {
   super.onCreate()
   val channel="phone_bridge"
-  if(Build.VERSION.SDK_INT>=26) getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel(channel,"Phone MCP Tunnel",NotificationManager.IMPORTANCE_LOW))
-  startForeground(7,NotificationCompat.Builder(this,channel).setSmallIcon(android.R.drawable.stat_sys_upload).setContentTitle("Phone MCP").setContentText("Cloudflare Tunnel is running").setOngoing(true).build())
+  if(Build.VERSION.SDK_INT>=26) getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel(channel,"Android2 Phone MCP Tunnel",NotificationManager.IMPORTANCE_LOW))
+  startForeground(7,NotificationCompat.Builder(this,channel).setSmallIcon(android.R.drawable.stat_sys_upload).setContentTitle("Android2 Phone MCP").setContentText("Cloudflare Tunnel is running").setOngoing(true).build())
   log("Phone MCP service starting.")
   try { server=PhoneMcpServer(this).also { it.start(NanoHTTPD.SOCKET_READ_TIMEOUT,false) }; log("Local MCP server listening at 127.0.0.1:8765/mcp."); startCloudflareTunnel() }
   catch(e:Exception) { log("STARTUP ERROR type=${e.javaClass.name} message=${e.message} stack=${e.stackTrace.take(10).joinToString(" <- ") { it.className+"."+it.methodName+":"+it.lineNumber }}"); prefs.edit().putString("status","Startup failed: ${e.message}").putBoolean("enabled",false).apply(); stopSelf() }
