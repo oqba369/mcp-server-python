@@ -111,7 +111,7 @@ class MainActivity : ComponentActivity() {
                 saveConfig()
                 prefs.edit().putBoolean("enabled", true).putString("status", "Starting local MCP server and Cloudflare Tunnel…").apply()
                 ContextCompat.startForegroundService(this, Intent(this, BridgeService::class.java))
-                power.text = "STOP TUNNEL"; status.text = "Starting local MCP server and OpenAI tunnel…"
+                power.text = "STOP TUNNEL"; status.text = "Starting local MCP server and Cloudflare Tunnel…"
             }
         }
         rootCheck.setOnClickListener { runRootCommand("id", "Magisk root permission check", rootStatus) }
@@ -155,14 +155,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun endpointText(): String {
-        val id = prefs.getString("tunnel_id", "") ?: ""
         return "MCP URL: https://mcp.semanty.tech/mcp"
     }
 
     override fun onResume() {
         super.onResume()
         endpoint.text = endpointText()
-        status.text = prefs.getString("status", "Enter your OpenAI tunnel ID and runtime key.")
+        status.text = prefs.getString("status", "Enter your Cloudflare Tunnel token and MCP bearer token.")
         power.text = if (prefs.getBoolean("enabled", false)) "STOP TUNNEL" else "START TUNNEL"
         logView.text = prefs.getString("logs", "No logs yet.")
     }
