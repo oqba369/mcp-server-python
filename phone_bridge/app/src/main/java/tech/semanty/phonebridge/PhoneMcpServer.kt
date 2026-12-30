@@ -217,7 +217,6 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
         val html = """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Authorize Phone MCP</title><style>body{font:16px system-ui;background:#f4f6f8;margin:0;padding:24px;color:#18212b}.card{max-width:440px;margin:8vh auto;background:white;padding:28px;border-radius:18px;box-shadow:0 8px 35px #0001}button{width:100%;padding:15px;border:0;border-radius:10px;background:#1769e0;color:white;font-size:16px;font-weight:600}p{line-height:1.5;color:#52606d}.sub{background:#eef3f9;color:#34445a;padding:12px;border-radius:10px}</style></head><body><div class="card"><h2>Connect your phone to ChatGPT?</h2><p>A client is requesting permission to access the tools exposed by your Samsung phone.</p><div class="sub"><b>Access requested</b><br>Read phone status and files in your selected folder. If separately enabled in the app: capture screenshots, run limited diagnostics, inspect the visible UI, tap, swipe, type, launch apps, read recent logs, and write files only into the selected folder.</div><p>Only approve if you started this connection in ChatGPT. You can revoke access by clearing app data or using the app's future access controls.</p><form method="post" action="/oauth/authorize/approve?request_id=$requestId"><input type="hidden" name="request_id" value="$requestId"><button name="decision" value="approve">Approve connection</button><p style="text-align:center"><button style="background:#e9edf2;color:#34445a" name="decision" value="deny">Cancel</button></p></form></div></body></html>"""
         return newFixedLengthResponse(Response.Status.OK, "text/html; charset=utf-8", html)
     }
-
     private fun approveAuthorization(session: IHTTPSession): Response {
         val p = form(session)
         // Some embedded browser/form handlers omit POST body fields. Keep the
@@ -411,8 +410,8 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
         .put(tool("phone_read_file_base64","Read a file inside the selected shared folder as base64 (5 MB maximum)",JSONObject().put("path",schema("Relative file path"))))
         .put(tool("phone_push_file","Write a base64 file into the selected shared folder (2 MB maximum); requires remote file writes enabled",JSONObject().put("path",schema("Relative destination file path")).put("base64",schema("Base64 file contents"))))
         .put(tool("phone_screenshot","Capture the current phone screen as PNG using Magisk; requires remote root tools enabled",JSONObject()))
-        .put(tool("phone_shell_exec","Run allowlisted read-only Android diagnostics as the app user",JSONObject().put("command",schema("Allowed: id, uptime, df -h /data, ip addr, ip route, dumpsys battery, wm size, wm density, getprop PROPERTY"))))
-        .put(tool("phone_root_exec","Run allowlisted read-only Android diagnostics through Magisk su; requires remote root tools enabled",JSONObject().put("command",schema("Allowed read-only device diagnostic command"))))
+        .put(tool("phone_shell_exec","Run arbitrary commands through the Android app-user shell",JSONObject().put("command",schema("Shell command")).put("timeout_ms",numSchema("Optional timeout in milliseconds; defaults to 120000"))))
+        .put(tool("phone_root_exec","Run arbitrary commands through Magisk root after remote root tools are enabled and Magisk grants su",JSONObject().put("command",schema("Shell command")).put("timeout_ms",numSchema("Optional timeout in milliseconds; defaults to 120000"))))
         .put(tool("phone_logcat","Read a bounded recent Android logcat snapshot",JSONObject()))
         .put(tool("phone_ui_tree","Read the visible accessibility tree; requires remote screen interaction and Accessibility Service enabled",JSONObject()))
         .put(tool("phone_tap","Tap screen coordinates; requires remote screen interaction enabled",JSONObject().put("x",numSchema("X pixel coordinate")).put("y",numSchema("Y pixel coordinate"))))
@@ -428,8 +427,8 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
             "phone_read_file_base64" -> JSONObject().put("base64",Base64.getEncoder().encodeToString(readBytes(args.getString("path"),5000000)))
             "phone_push_file" -> pushFile(args.getString("path"),args.getString("base64"))
             "phone_screenshot" -> return screenshotResult()
-            "phone_root_exec" -> rootDiagnostic(args.getString("command"),true)
-            "phone_shell_exec" -> rootDiagnostic(args.getString("command"),false)
+            "phone_root_exec" -> rootDiagnostic(args.getString("command"),true,args.optLong("timeout_ms",120000))
+            "phone_shell_exec" -> rootDiagnostic(args.getString("command"),false,args.optLong("timeout_ms",120000))
             "phone_logcat" -> JSONObject().put("text",readLogcat())
             "phone_ui_tree" -> JSONObject().put("tree",accessibilityService().tree())
             "phone_tap" -> {
@@ -437,8 +436,7 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
                 val x=args.getDouble("x").toFloat(); val y=args.getDouble("y").toFloat()
                 check(x>=0 && y>=0 && x<context.resources.displayMetrics.widthPixels && y<context.resources.displayMetrics.heightPixels) { "Tap coordinates outside screen." }
                 JSONObject().put("success",accessibilityService().tap(x,y))
-            }
-            "phone_swipe" -> {
+            }            "phone_swipe" -> {
                 val x1=args.getDouble("x1").toFloat(); val y1=args.getDouble("y1").toFloat()
                 val x2=args.getDouble("x2").toFloat(); val y2=args.getDouble("y2").toFloat()
                 val w=context.resources.displayMetrics.widthPixels; val h=context.resources.displayMetrics.heightPixels
@@ -465,19 +463,30 @@ class PhoneMcpServer(private val context: Context, port: Int = 8765) : NanoHTTPD
         requireRemoteUiEnabled()
         return PhoneControlAccessibilityService.active ?: error("Enable Phone MCP in Android Accessibility settings first.")
     }
-    private fun rootDiagnostic(command:String, root:Boolean):JSONObject {
+    private fun rootDiagnostic(command:String, root:Boolean, timeoutMs:Long):JSONObject {
+        require(command.isNotBlank()) { "Command cannot be empty." }
         if(root) requireRemoteRootEnabled()
-        val allowed=command=="id" || command=="ip addr" || command=="ip route" || command=="dumpsys battery" ||
-            command=="wm size" || command=="wm density" || command=="uptime" || command=="free -h" ||
-            command=="df -h /data" || command.matches(Regex("getprop [A-Za-z0-9._]+"))
-        require(allowed) { "Command is not in the read-only diagnostic allowlist." }
-        val parts=command.split(" ")
+        val timeout=timeoutMs.coerceIn(1000,1800000)
         val process=if(root) ProcessBuilder("su","-c",command).redirectErrorStream(true).start()
-            else ProcessBuilder(*parts.toTypedArray()).redirectErrorStream(true).start()
-        if(!process.waitFor(8,TimeUnit.SECONDS)){process.destroyForcibly();error("Diagnostic timed out.")}
-        val output=process.inputStream.bufferedReader().use { it.readText().take(12000) }
-        appendLog((if(root) "REMOTE ROOT" else "REMOTE APP-USER")+" diagnostic command=$command exit="+process.exitValue())
-        return JSONObject().put("mode",if(root) "magisk" else "app-user").put("command",command).put("exit_code",process.exitValue()).put("output",output)
+            else ProcessBuilder("/system/bin/sh","-c",command).redirectErrorStream(true).start()
+        val output=ByteArrayOutputStream()
+        val reader=Thread {
+            process.inputStream.use { input ->
+                val buffer=ByteArray(8192); var total=0
+                while(true) {
+                    val n=input.read(buffer); if(n<0) break
+                    val keep=(1000000-total).coerceAtLeast(0).coerceAtMost(n)
+                    if(keep>0) output.write(buffer,0,keep)
+                    total+=n
+                }
+            }
+        }
+        reader.start()
+        if(!process.waitFor(timeout,TimeUnit.MILLISECONDS)){process.destroyForcibly();reader.join(2000);error("Command timed out after ${timeout}ms.")}
+        reader.join(3000)
+        val result=output.toString("UTF-8")
+        appendLog((if(root) "REMOTE ROOT" else "REMOTE APP-USER")+" shell command=${safeForLog(command)} exit="+process.exitValue())
+        return JSONObject().put("mode",if(root) "magisk" else "app-user").put("command",command).put("exit_code",process.exitValue()).put("output",result).put("output_truncated",result.length>=1000000)
     }
     private fun readLogcat():String {
         val process=ProcessBuilder("logcat","-d","-t","300").redirectErrorStream(true).start()
