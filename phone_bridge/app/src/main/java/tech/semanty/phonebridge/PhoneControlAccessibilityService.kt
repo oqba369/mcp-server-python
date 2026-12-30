@@ -72,7 +72,7 @@ class PhoneControlAccessibilityService : AccessibilityService() {
             out.append(indent).append(cls)
             if (!text.isNullOrBlank()) out.append(" text=\"").append(text.replace("\"", "'")).append("\"")
             out.append(" bounds=").append(node.boundsInScreen.flattenToString())
-            out.append(" clickable=").append(node.isClickable).append(" enabled=").append(node.isEnabled).append('\\n')
+            out.append(" clickable=").append(node.isClickable).append(" enabled=").append(node.isEnabled).append('\n')
             for (i in 0 until node.childCount) node.getChild(i)?.let { visit(it, depth + 1) }
         }
         visit(root, 0)
