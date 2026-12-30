@@ -96,7 +96,7 @@ class MainActivity : ComponentActivity() {
             Toast.makeText(this, "Logs copied", Toast.LENGTH_SHORT).show()
         }
         clear.setOnClickListener {
-            prefs.edit().remove("logs").apply(); logView.text = "Logs cleared."
+            synchronized(prefs) { prefs.edit().remove("logs").apply() }; logView.text = "Logs cleared."
             Toast.makeText(this, "Logs cleared", Toast.LENGTH_SHORT).show()
         }
         power.setOnClickListener {
@@ -141,9 +141,12 @@ class MainActivity : ComponentActivity() {
 
     private fun appendLog(message: String) {
         val stamp = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.US).format(java.util.Date())
-        val old = prefs.getString("logs", "") ?: ""
-        val updated = (old + "[" + stamp + "] [APP] " + message + "\n").takeLast(150000)
-        prefs.edit().putString("logs", updated).apply()
+        val updated = synchronized(prefs) {
+            val old = prefs.getString("logs", "") ?: ""
+            (old + "[" + stamp + "] [APP] " + message + "\n").takeLast(150000).also {
+                prefs.edit().putString("logs", it).apply()
+            }
+        }
         runOnUiThread { logView.text = updated }
     }
 
