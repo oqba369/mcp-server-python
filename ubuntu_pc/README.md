@@ -15,7 +15,7 @@ A separate desktop MCP endpoint for the Ubuntu computer. It does not replace or 
 - Child-process library-path restoration for PyInstaller, preventing bundled OpenSSL libraries from breaking host utilities
 - Separate Cloudflare Tunnel connector and local MCP listener on 127.0.0.1:8766
 
-Remote desktop interaction currently targets an Xorg session. Ubuntu Wayland sessions are detected and reported rather than silently pretending input injection worked. Admin commands use the system Polkit prompt; the MCP client never receives or stores the user's system password.
+Remote desktop interaction supports both Xorg and GNOME Wayland. On Wayland, screenshots and input use the XDG Screenshot, ScreenCast, and RemoteDesktop portals. The first desktop action opens a GNOME permission dialog; approve screen, keyboard, and pointer access locally. The portal permission is scoped to the running agent and is not persisted after the agent exits. Xorg continues to use the existing X11 backend. Admin commands use the system Polkit prompt; the MCP client never receives or stores the user's system password.
 
 ## Install
 Download the latest .deb release asset and install it:
@@ -69,4 +69,4 @@ The local admin switch is an explicit owner opt-in. The optional Linux account p
 
 The control panel has a separate Cloudflare Tunnel indicator with DOWN, CONNECTING, and RUNNING states and the number of registered edge connections.
 
-On Ubuntu 26.04 / GNOME 50, select **Xfce Session** at the login screen to use an Xorg session for screenshot, mouse, and keyboard tools. The existing GNOME session is left installed.
+On Ubuntu 26.04 / GNOME 50, use your normal **Ubuntu (GNOME Wayland)** session. When a desktop tool is used for the first time, GNOME displays a local sharing permission dialog; approve the monitor, keyboard, and pointer access. The permission is held only while the agent is running. Xorg remains supported as a fallback.
