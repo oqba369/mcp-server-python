@@ -154,19 +154,19 @@ async def exercise():
                 )
 
                 write_result = await call_tool(
-                print("TOOL TEST OK: write", flush=True)
                     7, "pc_write_text_file",
                     {"path": str(write_path), "content": "SEMANTY_FILE_WRITE_MARKER\\n", "overwrite": False},
                 )
+                print("TOOL TEST OK: write", flush=True)
                 assert not write_result.get("isError", False), write_result
                 written_read = await call_tool(8, "pc_read_text_file", {"path": str(write_path)})
                 print("TOOL TEST OK: verify-written-read", flush=True)
                 assert "SEMANTY_FILE_WRITE_MARKER" in json.dumps(written_read), written_read
 
                 terminal_result = await call_tool(
-                print("TOOL TEST OK: terminal", flush=True)
                     9, "pc_run_command", {"command": "printf SEMANTY_TERMINAL_MARKER", "timeout_seconds": 10}
                 )
+                print("TOOL TEST OK: terminal", flush=True)
                 assert not terminal_result.get("isError", False), terminal_result
                 assert "SEMANTY_TERMINAL_MARKER" in json.dumps(terminal_result), terminal_result
 

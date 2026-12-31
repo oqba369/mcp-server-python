@@ -23,7 +23,7 @@ Section: utils
 Priority: optional
 Architecture: amd64
 Maintainer: Semanty
-Depends: libc6, libx11-6, libxtst6, libxext6, libxinerama1, libxrandr2, libxfixes3, libxcb1, libxkbcommon0, libglib2.0-0, libfontconfig1, libfreetype6, libxrender1, libsm6, libice6, xclip, xsel
+Depends: libc6, libx11-6, libxtst6, libxext6, libxinerama1, libxrandr2, libxfixes3, libxcb1, libxkbcommon0, libglib2.0-0, libfontconfig1, libfreetype6, libxrender1, libsm6, libice6, xclip, xsel, policykit-1-gnome
 Description: Secure local Ubuntu desktop MCP agent
  A user-controlled desktop agent with authenticated MCP access, screenshot and GUI tools.
 EOF
