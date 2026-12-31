@@ -59,3 +59,14 @@ The owner PIN is stored as a salted PBKDF2-HMAC-SHA256 hash. OAuth access and re
 - Diagnostic logging intentionally omits PINs, tunnel tokens, typed text, and terminal command contents.
 
 The server binds only to loopback. Cloudflare Tunnel is the only intended remote ingress.
+
+
+## Admin credential and tunnel status
+
+The local admin switch is an explicit owner opt-in. The optional Linux account password is saved in the desktop Secret Service (GNOME Keyring), not in `config.json`. The agent retrieves it only when an admin command is invoked and passes it to `sudo` over standard input; it is not placed in process arguments, MCP output, or logs. The UI includes a Forget saved password action. Disabling the admin switch immediately blocks remote admin commands.
+
+**Security note:** While remote admin is enabled, any authenticated MCP client granted access to this PC can request root commands. Keep OAuth access limited to trusted clients and disable the admin switch whenever it is not needed.
+
+The control panel has a separate Cloudflare Tunnel indicator with DOWN, CONNECTING, and RUNNING states and the number of registered edge connections.
+
+On Ubuntu 26.04 / GNOME 50, select **Xfce Session** at the login screen to use an Xorg session for screenshot, mouse, and keyboard tools. The existing GNOME session is left installed.
