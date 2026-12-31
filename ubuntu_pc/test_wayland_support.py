@@ -39,7 +39,8 @@ class DesktopBackendTests(unittest.TestCase):
 
     def test_wayland_unicode_keysym_mapping(self):
         self.assertEqual(_keysym("a"), ord("a"))
-        self.assertEqual(_keysym("é"), 0x01000000 | ord("é"))
+        self.assertEqual(_keysym("é"), ord("é"))  # Latin-1 keysyms use the direct 0x00–0xff range.
+        self.assertEqual(_keysym("€"), 0x01000000 | ord("€"))  # Other Unicode uses X11 Unicode keysyms.
         self.assertEqual(_keysym("f1"), 0xFFBE)
 
 
