@@ -5,3 +5,4 @@ mss>=10
 pyautogui>=0.9.54
 pyperclip>=1.9
 PyInstaller>=6.11
+dbus-next>=0.2.3,<1
