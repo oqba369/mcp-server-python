@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Semanty Ubuntu Desktop Agent: protected local desktop controls exposed through MCP."""
 from __future__ import annotations
-import base64, functools, hashlib, html, json, logging, logging.handlers, os, queue, re, secrets, shutil, sqlite3, subprocess, sys, threading, time
+import base64, functools, hashlib, html, json, logging, logging.handlers, os, queue, re, secrets, shutil, sqlite3, subprocess, sys, threading, time, traceback
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import mss, mss.tools, pyautogui, pyperclip, uvicorn
@@ -20,6 +20,8 @@ PORT=8766
 MAX_TEXT_BYTES=200_000
 CONFIG_DIR.mkdir(parents=True,exist_ok=True)
 CACHE_DIR.mkdir(parents=True,exist_ok=True)
+os.chmod(CONFIG_DIR, 0o700)
+os.chmod(CACHE_DIR, 0o700)
 
 # Shared structured logging: live GUI queue + rotating, owner-only log files.
 # Request bodies, PINs, tokens, typed text and terminal command contents are
@@ -109,8 +111,20 @@ def logged_tool(fn):
         started = time.monotonic()
         try:
             result = fn(*args, **kwargs)
-        except Exception:
-            logger.exception("MCP TOOL ERROR %s", fn.__name__)
+        except Exception as exc:
+            # Preserve the complete traceback and code locations, but redact
+            # every string-valued tool argument so typed text, file paths,
+            # and terminal command contents cannot leak through exception text.
+            safe_trace = traceback.format_exc()
+            names = list(fn.__code__.co_varnames[:fn.__code__.co_argcount])
+            private_values = list(args) + list(kwargs.values())
+            for value in private_values:
+                if isinstance(value, str) and value:
+                    safe_trace = safe_trace.replace(value, "[redacted argument]")
+            logger.error(
+                "MCP TOOL ERROR %s | %s | arguments=%s\\n%s",
+                fn.__name__, type(exc).__name__, ",".join(names) or "none", safe_trace
+            )
             raise
         elapsed = (time.monotonic() - started) * 1000
         if isinstance(result, list):
