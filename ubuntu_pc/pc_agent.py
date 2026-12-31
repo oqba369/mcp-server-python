@@ -498,7 +498,7 @@ class DesktopApp:
         if lines:
             try:
                 self.log_text.configure(state="normal")
-                self.log_text.insert("end","\\n".join(lines)+"\\n")
+                self.log_text.insert("end","\n".join(lines)+"\n")
                 current=int(self.log_text.index("end-1c").split(".")[0])
                 if current>5000:
                     self.log_text.delete("1.0",f"{current-5000}.0")
@@ -517,8 +517,8 @@ class DesktopApp:
             chunks=[]
             for path in files:
                 if path.is_file():
-                    chunks.append(f"===== {path.name} =====\\n"+path.read_text(encoding="utf-8",errors="replace"))
-            content="\\n".join(chunks)
+                    chunks.append(f"===== {path.name} =====\n"+path.read_text(encoding="utf-8",errors="replace"))
+            content="\n".join(chunks)
             if not content:
                 self.log_text.configure(state="normal")
                 content=self.log_text.get("1.0","end-1c")
