@@ -21,7 +21,7 @@ CONFIG_DIR.mkdir(parents=True,exist_ok=True)
 CACHE_DIR.mkdir(parents=True,exist_ok=True)
 pyautogui.PAUSE=0.15
 pyautogui.FAILSAFE=True
-DEFAULT={"public_hostname":"pc.semanty.tech","cloudflare_token":"","owner_pin_salt":"","owner_pin_hash":"","remote_control_enabled":False,"terminal_enabled":False,"file_write_enabled":False}
+DEFAULT={"public_hostname":"pc.semanty.tech","cloudflare_token":"","owner_pin_salt":"","owner_pin_hash":"","remote_control_enabled":False,"terminal_enabled":False,"file_write_enabled":False,"file_read_enabled":False}
 
 def load_config():
     try: return {**DEFAULT,**json.loads(CONFIG_FILE.read_text(encoding="utf-8"))}
@@ -48,6 +48,7 @@ with db() as c:
     CREATE TABLE IF NOT EXISTS auth_requests(request_id TEXT PRIMARY KEY,client_id TEXT NOT NULL,redirect_uri TEXT NOT NULL,state TEXT NOT NULL,challenge TEXT NOT NULL,resource TEXT NOT NULL,expires INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS auth_codes(code_hash TEXT PRIMARY KEY,client_id TEXT NOT NULL,redirect_uri TEXT NOT NULL,challenge TEXT NOT NULL,resource TEXT NOT NULL,expires INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS tokens(token_hash TEXT PRIMARY KEY,client_id TEXT NOT NULL,resource TEXT NOT NULL,kind TEXT NOT NULL,expires INTEGER);
+    CREATE TABLE IF NOT EXISTS pin_failures(source TEXT PRIMARY KEY,failures INTEGER NOT NULL,lock_until INTEGER NOT NULL);
     """)
 
 def log_event(message):
@@ -80,7 +81,7 @@ async def health(request:Request):
     c=load_config()
     return JSONResponse({"status":"ok","service":"semanty-ubuntu-desktop","mcp_endpoint":resource_url(),
       "remote_control_enabled":c["remote_control_enabled"],"terminal_enabled":c["terminal_enabled"],
-      "file_write_enabled":c["file_write_enabled"],"session_type":os.environ.get("XDG_SESSION_TYPE","unknown")})
+      "file_write_enabled":c["file_write_enabled"],"file_read_enabled":c["file_read_enabled"],"session_type":os.environ.get("XDG_SESSION_TYPE","unknown")})
 
 @mcp.custom_route("/.well-known/oauth-protected-resource/mcp",methods=["GET"])
 async def protected_resource(request:Request):
@@ -134,8 +135,15 @@ async def authorize(request:Request):
 @mcp.custom_route("/oauth/authorize/approve",methods=["POST"])
 async def approve(request:Request):
     f=form_values(await request.body()); rid,pin=f.get("request_id",""),f.get("pin","")
-    if not pin_matches(pin): return HTMLResponse("<h2>PIN incorrect. Return to the MCP client and retry.</h2>",status_code=403)
+    source=request.client.host if request.client else "unknown"; now=int(time.time())
     with db() as c:
+        failed=c.execute("SELECT failures,lock_until FROM pin_failures WHERE source=?",(source,)).fetchone()
+        if failed and failed["lock_until"]>now: return HTMLResponse("<h2>Too many incorrect PIN attempts. Try again later.</h2>",status_code=429)
+        if not pin_matches(pin):
+            count=(failed["failures"]+1) if failed else 1; lock_until=now+3600 if count>=3 else 0
+            c.execute("INSERT OR REPLACE INTO pin_failures VALUES(?,?,?)",(source,count,lock_until))
+            return HTMLResponse("<h2>PIN incorrect. Return to the MCP client and retry.</h2>",status_code=403)
+        c.execute("DELETE FROM pin_failures WHERE source=?",(source,))
         row=c.execute("SELECT * FROM auth_requests WHERE request_id=?",(rid,)).fetchone()
         if not row or row["expires"]<int(time.time()): return oauth_error("Authorization request expired.")
         c.execute("DELETE FROM auth_requests WHERE request_id=?",(rid,))
@@ -246,11 +254,22 @@ def pc_press_key(key:str)->dict:
     if key.lower() not in allowed: raise ValueError("Unsupported key name.")
     pyautogui.press(key.lower()); log_event(f"Key pressed: {key.lower()}."); return {"ok":True,"key":key.lower()}
 
+
+@mcp.tool()
+def pc_hotkey(keys:list[str])->dict:
+    """Send a keyboard shortcut such as [ctrl, l] or [alt, tab]."""
+    desktop_ready()
+    allowed={"ctrl","alt","shift","super","win","enter","tab","esc","space","backspace","delete","up","down","left","right","home","end","pageup","pagedown","a","c","v","x","z","y","s","l","t","w","f","r","d"}
+    if not 2<=len(keys)<=4 or any(k.lower() not in allowed for k in keys): raise ValueError("Use two to four supported shortcut keys.")
+    pyautogui.hotkey(*[k.lower() for k in keys]); log_event("Keyboard shortcut sent: "+ "+".join(keys)+".")
+    return {"ok":True,"keys":keys}
+
 @mcp.tool()
 def pc_scroll(amount:int,x:int|None=None,y:int|None=None)->dict:
     """Scroll at the pointer or at the supplied screen position."""
     desktop_ready()
     if not -20<=amount<=20: raise ValueError("amount must be between -20 and 20.")
+    if (x is None) != (y is None): raise ValueError("Provide both x and y, or neither.")
     if x is not None and y is not None: pyautogui.moveTo(x,y)
     pyautogui.scroll(amount); log_event(f"Desktop scrolled by {amount}."); return {"ok":True,"amount":amount}
 
@@ -284,6 +303,7 @@ def pc_run_command(command:str,timeout_seconds:int=20)->dict:
 @mcp.tool()
 def pc_list_files(path:str=".")->list[dict]:
     """List files and folders inside the Ubuntu user's home directory."""
+    if not load_config()["file_read_enabled"]: raise PermissionError("Remote Home-folder reads are disabled in the local app.")
     folder=home_path(path)
     if not folder.is_dir(): raise NotADirectoryError(str(folder))
     out=[]
@@ -295,6 +315,7 @@ def pc_list_files(path:str=".")->list[dict]:
 @mcp.tool()
 def pc_read_text_file(path:str)->dict:
     """Read a UTF-8 text file inside Home, limited to 200 KB."""
+    if not load_config()["file_read_enabled"]: raise PermissionError("Remote Home-folder reads are disabled in the local app.")
     p=home_path(path)
     if not p.is_file(): raise FileNotFoundError(str(p))
     data=p.read_bytes()
@@ -327,10 +348,10 @@ class DesktopApp:
         c=load_config()
         self._field("Cloudflare Tunnel token","cloudflare_token",c["cloudflare_token"],"•")
         self._field("Public hostname","public_hostname",c["public_hostname"])
-        self._field("Owner PIN (6+ characters)","owner_pin","")
-        for key,label in [("remote_control_enabled","Enable remote mouse, keyboard and screenshots"),("terminal_enabled","Enable remote terminal (non-root commands)"),("file_write_enabled","Enable remote text-file writes in Home")]:
+        self._field("Owner PIN (6+ characters)","owner_pin","","•")
+        for key,label in [("remote_control_enabled","Enable remote mouse, keyboard and screenshots"),("terminal_enabled","Enable remote terminal (non-root commands)"),("file_read_enabled","Enable remote Home-folder listing and reads"),("file_write_enabled","Enable remote text-file writes in Home")]:
             self.vars[key]=tk.BooleanVar(value=c[key]); tk.Checkbutton(self.root,text=label,variable=self.vars[key]).pack(anchor="w",padx=22,pady=2)
-        tk.Label(self.root,text="Keep permissions off until needed. Terminal and file writes have separate switches.",wraplength=510,justify="left").pack(anchor="w",padx=22,pady=8)
+        tk.Label(self.root,text="Keep permissions off until needed. Desktop, terminal, file reads and writes are controlled separately.",wraplength=510,justify="left").pack(anchor="w",padx=22,pady=8)
         row=tk.Frame(self.root); row.pack(fill="x",padx=22,pady=12)
         tk.Button(row,text="Save settings",command=self.save).pack(side="left")
         tk.Button(row,text="Start MCP + Tunnel",command=self.start).pack(side="left",padx=8)
