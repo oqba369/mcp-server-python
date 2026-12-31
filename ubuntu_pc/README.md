@@ -9,6 +9,8 @@ A separate desktop MCP endpoint for the Ubuntu computer. It does not replace or 
 - Optional Home-directory text-file writing
 - Optional non-root terminal commands
 - OAuth 2.1 authorization-code flow with PKCE and an owner-PIN approval page
+- Live auto-scrolling activity/error log panel with a Copy all logs button
+- Rotating diagnostic logs with Python tracebacks for unexpected tool, HTTP, GUI, and background-thread errors
 - Separate Cloudflare Tunnel connector and local MCP listener on 127.0.0.1:8766
 
 Remote desktop interaction currently targets an Xorg session. Ubuntu Wayland sessions are detected and reported rather than silently pretending input injection worked.
@@ -49,6 +51,8 @@ The owner PIN is stored as a salted PBKDF2-HMAC-SHA256 hash. OAuth access and re
 ## Local endpoints
 - Health: http://127.0.0.1:8766/health
 - MCP: https://pc-mcp.semanty.tech/mcp
-- Logs: ~/.config/semanty-pc-agent/agent.log
+- Logs: `~/.config/semanty-pc-agent/agent.log` (rotates at 2 MB; retains four prior files)
+- The GUI log panel follows new entries automatically. **Copy all logs** includes the current log and all retained rotated logs.
+- Diagnostic logging intentionally omits PINs, tunnel tokens, typed text, and terminal command contents.
 
 The server binds only to loopback. Cloudflare Tunnel is the only intended remote ingress.
