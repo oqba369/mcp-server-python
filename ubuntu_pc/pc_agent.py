@@ -83,6 +83,10 @@ async def health(request:Request):
       "remote_control_enabled":c["remote_control_enabled"],"terminal_enabled":c["terminal_enabled"],
       "file_write_enabled":c["file_write_enabled"],"file_read_enabled":c["file_read_enabled"],"session_type":os.environ.get("XDG_SESSION_TYPE","unknown")})
 
+@mcp.custom_route("/.well-known/oauth-protected-resource",methods=["GET"])
+async def protected_resource_root(request:Request):
+    return JSONResponse({"resource":resource_url(),"authorization_servers":[public_base()],"bearer_methods_supported":["header"],"scopes_supported":["mcp"],"resource_documentation":public_base()})
+
 @mcp.custom_route("/.well-known/oauth-protected-resource/mcp",methods=["GET"])
 async def protected_resource(request:Request):
     return JSONResponse({"resource":resource_url(),"authorization_servers":[public_base()],
