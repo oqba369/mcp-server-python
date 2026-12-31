@@ -41,6 +41,7 @@ All remote capabilities are disabled by default. Enable only the features needed
 
 - Remote mouse, keyboard and screenshots: enables screen capture and GUI interaction.
 - Remote terminal: enables non-root shell commands. Privilege-escalation commands and several destructive command patterns are blocked.
+- Remote Home-folder listing and reads: enables listing and UTF-8 reads inside Home.
 - Remote text-file writes: allows UTF-8 text writes inside the current user's Home directory. Reads and listing are also confined to Home.
 
 The owner PIN is stored as a salted PBKDF2-HMAC-SHA256 hash. OAuth access and refresh tokens are stored as SHA-256 hashes in a private SQLite database. The Cloudflare token and local settings are stored under ~/.config/semanty-pc-agent/ with owner-only permissions.
