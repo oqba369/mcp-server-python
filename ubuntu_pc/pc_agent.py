@@ -6,6 +6,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import mss, mss.tools, pyautogui, pyperclip, uvicorn
 from mcp.server.fastmcp import FastMCP, Image
+from mcp.server.transport_security import TransportSecuritySettings
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
 
@@ -164,7 +165,25 @@ def append_query(uri,values):
     p=urlsplit(uri); q=dict(parse_qsl(p.query,keep_blank_values=True)); q.update(values)
     return urlunsplit((p.scheme,p.netloc,p.path,urlencode(q),p.fragment))
 
-mcp=FastMCP("Semanty Ubuntu Desktop")
+mcp=FastMCP(
+    "Semanty Ubuntu Desktop",
+    transport_security=TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=[
+            "pc-mcp.semanty.tech",
+            "pc-mcp.semanty.tech:*",
+            "127.0.0.1",
+            "127.0.0.1:*",
+            "localhost",
+            "localhost:*",
+        ],
+        allowed_origins=[
+            "https://pc-mcp.semanty.tech",
+            "http://127.0.0.1",
+            "http://localhost",
+        ],
+    ),
+)
 
 @mcp.custom_route("/health",methods=["GET"])
 async def health(request:Request):
@@ -583,26 +602,7 @@ class DesktopApp:
     def run(self): self.root.mainloop()
 
 def create_app():
-    # Keep DNS-rebinding protection enabled, but allow the dedicated public
-    # Cloudflare hostname. Host validation is applied by the Streamable HTTP app.
-    from mcp.server.transport_security import TransportSecuritySettings
-    transport_security = TransportSecuritySettings(
-        enable_dns_rebinding_protection=True,
-        allowed_hosts=[
-            "pc-mcp.semanty.tech",
-            "pc-mcp.semanty.tech:*",
-            "127.0.0.1",
-            "127.0.0.1:*",
-            "localhost",
-            "localhost:*",
-        ],
-        allowed_origins=[
-            "https://pc-mcp.semanty.tech",
-            "http://127.0.0.1",
-            "http://localhost",
-        ],
-    )
-    app = mcp.streamable_http_app(transport_security=transport_security)
-    return RequestLogMiddleware(AuthGate(app))
+    # FastMCP v1.30 receives transport security settings in its constructor.
+    return RequestLogMiddleware(AuthGate(mcp.streamable_http_app()))
 def main(): DesktopApp().run()
 if __name__=="__main__": main()
