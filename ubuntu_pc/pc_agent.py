@@ -27,7 +27,6 @@ os.chmod(CACHE_DIR, 0o700)
 # Request bodies, PINs, tokens, typed text and terminal command contents are
 # intentionally excluded from diagnostic messages.
 LOG_QUEUE = queue.Queue(maxsize=10000)
-ADMIN_APPROVAL_QUEUE = queue.Queue(maxsize=20)
 class _UiQueueHandler(logging.Handler):
     def emit(self, record):
         try:
@@ -357,20 +356,6 @@ def external_command_env(extra=None, frozen=None):
     return env
 
 
-def request_local_admin_approval(command, wait_seconds=90):
-    """Wait for a local GUI review of the exact command before asking Polkit."""
-    event=threading.Event()
-    decision={"approved":False}
-    request={"command":command,"event":event,"decision":decision,"expires_at":time.monotonic()+wait_seconds}
-    try:
-        ADMIN_APPROVAL_QUEUE.put(request,timeout=2)
-    except queue.Full:
-        raise RuntimeError("The local admin-approval queue is busy. Try again shortly.")
-    if not event.wait(wait_seconds+3):
-        raise TimeoutError("No local approval was received. The admin command was not run.")
-    if not decision.get("approved"):
-        raise PermissionError("The local desktop owner denied or dismissed the admin command.")
-
 @mcp.tool()
 @logged_tool
 def pc_status()->dict:
@@ -456,6 +441,56 @@ def pc_open_app(app:str)->dict:
         proc=subprocess.Popen([exe],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True,env=external_command_env())
     log_event(f"Application launched: {app}."); return {"ok":True,"pid":proc.pid,"application":app}
 
+def _admin_secret_tool():
+    tool=shutil.which("secret-tool")
+    if not tool:
+        raise RuntimeError("secret-tool is unavailable. Install libsecret-tools and use a logged-in desktop session.")
+    return tool
+
+
+def store_admin_password(password:str):
+    if not password:
+        raise ValueError("Enter your Ubuntu account password.")
+    tool=_admin_secret_tool()
+    result=subprocess.run(
+        [tool,"store","--label=Semanty PC Agent administrator credential",
+         "application","semanty-pc-agent","purpose","admin-password"],
+        input=password+"\n",capture_output=True,text=True,timeout=15,
+        env=external_command_env()
+    )
+    if result.returncode!=0:
+        raise RuntimeError("GNOME Keyring could not save the credential. Make sure your desktop keyring is unlocked.")
+
+
+def load_admin_password()->str:
+    tool=_admin_secret_tool()
+    result=subprocess.run(
+        [tool,"lookup","application","semanty-pc-agent","purpose","admin-password"],
+        capture_output=True,text=True,timeout=10,env=external_command_env()
+    )
+    if result.returncode!=0 or not result.stdout:
+        raise PermissionError("No admin password is saved in GNOME Keyring. Enter it in the app and save settings.")
+    return result.stdout.rstrip("\r\n")
+
+
+def clear_admin_password():
+    tool=_admin_secret_tool()
+    result=subprocess.run(
+        [tool,"clear","application","semanty-pc-agent","purpose","admin-password"],
+        capture_output=True,text=True,timeout=10,env=external_command_env()
+    )
+    if result.returncode!=0:
+        raise RuntimeError("GNOME Keyring could not remove the saved credential.")
+
+
+def admin_password_is_saved()->bool:
+    try:
+        secret=load_admin_password()
+        return bool(secret)
+    except Exception:
+        return False
+
+
 def _run_admin_command(command:str,timeout_seconds:int=60)->dict:
     cfg=load_config()
     if not cfg["admin_terminal_enabled"]:
@@ -464,15 +499,28 @@ def _run_admin_command(command:str,timeout_seconds:int=60)->dict:
         raise ValueError("Admin command must contain 1–4,000 characters.")
     if not 1<=timeout_seconds<=300:
         raise ValueError("timeout_seconds must be between 1 and 300.")
-    pkexec=shutil.which("pkexec")
-    if not pkexec:
-        raise RuntimeError("pkexec is not installed. Install the system Polkit package first.")
-    # The desktop owner sees the exact command and must approve it locally.
-    # Polkit then displays the operating-system authentication prompt.
-    request_local_admin_approval(command)
+    sudo=shutil.which("sudo")
+    if not sudo:
+        raise RuntimeError("sudo is not installed.")
+    # The password is retrieved from GNOME Keyring and sent only over stdin.
+    # It is never placed in argv, the config file, logs, or tool responses.
+    password=load_admin_password()
+    try:
+        auth=subprocess.run(
+            [sudo,"-S","-p","","-v"],
+            input=password+"\n",capture_output=True,text=True,timeout=15,
+            env=external_command_env({"HISTFILE":"/dev/null"})
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise TimeoutError("sudo credential validation timed out.") from exc
+    finally:
+        password=""
+    if auth.returncode!=0:
+        logger.warning("sudo credential validation failed; diagnostic output withheld")
+        raise PermissionError("Ubuntu rejected the saved admin credential. Update it in the local app.")
     try:
         result=subprocess.run(
-            [pkexec,"/bin/bash","-lc",command],
+            [sudo,"-n","--","/bin/bash","-lc",command],
             cwd=str(Path.home()),capture_output=True,text=True,timeout=timeout_seconds,
             env=external_command_env({"HISTFILE":"/dev/null"})
         )
@@ -577,20 +625,30 @@ class DesktopApp:
         self.tk=tk; self.messagebox=messagebox; self.root=tk.Tk()
         self.root.title("Semanty PC Agent"); self.root.geometry("700x780"); self.root.minsize(560,620)
         self.server_started=False; self.tunnel=None; self.vars={}
+        self._tunnel_generation=0; self._tunnel_connections=0
         self.root.report_callback_exception = self._report_callback_exception
         c=load_config()
         self._field("Cloudflare Tunnel token","cloudflare_token",c["cloudflare_token"],"•")
         self._field("Public hostname","public_hostname",c["public_hostname"])
         self._field("Owner PIN (6+ characters)","owner_pin","","•")
-        for key,label in [("remote_control_enabled","Enable remote mouse, keyboard and screenshots"),("terminal_enabled","Enable remote terminal (non-root commands)"),("admin_terminal_enabled","Enable remote admin commands (local review + system authentication)"),("file_read_enabled","Enable remote Home-folder listing and reads"),("file_write_enabled","Enable remote text-file writes in Home")]:
+        tk.Label(self.root,text="Admin password (saved securely in GNOME Keyring)").pack(anchor="w",padx=22,pady=(10,2))
+        self.admin_password_var=tk.StringVar(value="")
+        password_row=tk.Frame(self.root); password_row.pack(fill="x",padx=22)
+        tk.Entry(password_row,textvariable=self.admin_password_var,show="•").pack(side="left",fill="x",expand=True)
+        tk.Button(password_row,text="Forget saved password",command=self.forget_admin_password).pack(side="left",padx=(8,0))
+        self.admin_password_status=tk.StringVar(value="Checking desktop keyring…")
+        tk.Label(self.root,textvariable=self.admin_password_status,anchor="w",justify="left").pack(fill="x",padx=22,pady=(3,5))
+        for key,label in [("remote_control_enabled","Enable remote mouse, keyboard and screenshots"),("terminal_enabled","Enable remote terminal (non-root commands)"),("admin_terminal_enabled","Enable remote admin commands (saved keyring credential; no per-command prompt)"),("file_read_enabled","Enable remote Home-folder listing and reads"),("file_write_enabled","Enable remote text-file writes in Home")]:
             self.vars[key]=tk.BooleanVar(value=c[key]); tk.Checkbutton(self.root,text=label,variable=self.vars[key]).pack(anchor="w",padx=22,pady=2)
-        tk.Label(self.root,text="Keep permissions off until needed. Desktop, terminal, file reads and writes are controlled separately.",wraplength=510,justify="left").pack(anchor="w",padx=22,pady=8)
+        tk.Label(self.root,text="Remote admin mode gives connected, authorized MCP clients root-command access. The saved password is kept in GNOME Keyring, not in the app settings file. Turn the admin switch off to revoke remote admin access.",wraplength=640,justify="left").pack(anchor="w",padx=22,pady=8)
         row=tk.Frame(self.root); row.pack(fill="x",padx=22,pady=12)
         tk.Button(row,text="Save settings",command=self.save).pack(side="left")
         tk.Button(row,text="Start MCP + Tunnel",command=self.start).pack(side="left",padx=8)
         tk.Button(row,text="Stop Tunnel",command=self.stop_tunnel).pack(side="left")
         self.status=tk.StringVar(value="Stopped")
         tk.Label(self.root,textvariable=self.status,anchor="w",justify="left",wraplength=640).pack(fill="x",padx=22,pady=5)
+        self.tunnel_indicator=tk.Label(self.root,text="●  Cloudflare Tunnel: DOWN",anchor="w",justify="left",fg="#b42318",font=("TkDefaultFont",10,"bold"))
+        self.tunnel_indicator.pack(fill="x",padx=22,pady=(0,8))
 
         log_frame=tk.LabelFrame(self.root,text="Live activity and error log")
         log_frame.pack(fill="both",expand=True,padx=18,pady=8)
@@ -604,70 +662,17 @@ class DesktopApp:
         log_scroll.pack(side="right",fill="y")
         self.log_text.pack(side="left",fill="both",expand=True)
 
-        tk.Label(self.root,text="Cloudflare hostname route must point to http://127.0.0.1:8766. Xorg is required for desktop interaction.",wraplength=640,justify="left").pack(fill="x",padx=22,pady=8)
+        tk.Label(self.root,text="Cloudflare hostname route must point to http://127.0.0.1:8766. For desktop control on Ubuntu 26.04, choose Xfce Session at login (Xorg).",wraplength=640,justify="left").pack(fill="x",padx=22,pady=8)
         self.root.protocol("WM_DELETE_WINDOW",self.close)
         log_event("Desktop control panel opened.")
         self.root.after(100,self._drain_logs)
-        self.root.after(120,self._drain_admin_approvals)
+        self.root.after(300,self._refresh_admin_password_status)
     def _report_callback_exception(self, exc, value, tb):
         logger.error("Tkinter callback exception", exc_info=(exc, value, tb))
         try:
             self.status.set("A GUI operation failed; see the live log for details.")
         except Exception:
             pass
-    def _drain_admin_approvals(self):
-        try:
-            request=ADMIN_APPROVAL_QUEUE.get_nowait()
-        except queue.Empty:
-            request=None
-        if request is not None:
-            if time.monotonic() >= request["expires_at"]:
-                request["decision"]["approved"]=False
-                request["event"].set()
-            else:
-                self._show_admin_approval(request)
-        try:
-            self.root.after(120,self._drain_admin_approvals)
-        except self.tk.TclError:
-            pass
-    def _show_admin_approval(self, request):
-        win=self.tk.Toplevel(self.root)
-        win.title("Review administrator command")
-        win.geometry("680x430")
-        win.minsize(520,320)
-        win.transient(self.root)
-        win.grab_set()
-        self.tk.Label(
-            win,
-            text="A remote request wants to run this command as administrator. Review the exact command. Approving opens your system authentication prompt.",
-            wraplength=630,justify="left"
-        ).pack(fill="x",padx=14,pady=12)
-        body=self.tk.Frame(win)
-        body.pack(fill="both",expand=True,padx=14,pady=(0,10))
-        text_widget=self.tk.Text(body,wrap="word",height=12)
-        scroll=self.tk.Scrollbar(body,orient="vertical",command=text_widget.yview)
-        text_widget.configure(yscrollcommand=scroll.set)
-        scroll.pack(side="right",fill="y")
-        text_widget.pack(side="left",fill="both",expand=True)
-        text_widget.insert("1.0",request["command"])
-        text_widget.configure(state="disabled")
-        buttons=self.tk.Frame(win)
-        buttons.pack(fill="x",padx=14,pady=(0,14))
-        def finish(approved):
-            if request["event"].is_set():
-                return
-            request["decision"]["approved"]=bool(approved)
-            request["event"].set()
-            try:
-                win.grab_release()
-                win.destroy()
-            except self.tk.TclError:
-                pass
-        self.tk.Button(buttons,text="Cancel",command=lambda:finish(False)).pack(side="right")
-        self.tk.Button(buttons,text="Approve & authenticate",command=lambda:finish(True)).pack(side="right",padx=8)
-        win.protocol("WM_DELETE_WINDOW",lambda:finish(False))
-        win.after(90000,lambda:finish(False) if win.winfo_exists() else None)
-        logger.info("Local administrator command review displayed.")
     def _drain_logs(self):
         lines=[]
         while True:
@@ -714,7 +719,32 @@ class DesktopApp:
     def _field(self,label,key,value,show=None):
         tk=self.tk; tk.Label(self.root,text=label,anchor="w").pack(fill="x",padx=22,pady=(10,2))
         v=tk.StringVar(value=value); tk.Entry(self.root,textvariable=v,show=show or "").pack(fill="x",padx=22); self.vars[key]=v
+    def _refresh_admin_password_status(self):
+        if not shutil.which("secret-tool"):
+            self.admin_password_status.set("System keyring tools are unavailable.")
+            return
+        saved=admin_password_is_saved()
+        message="Admin credential saved in GNOME Keyring." if saved else "No admin credential saved."
+        self.admin_password_status.set(message)
+    def forget_admin_password(self):
+        if not self.messagebox.askyesno("Forget admin credential","Remove the saved Semanty PC Agent admin password from GNOME Keyring?"):
+            return
+        try:
+            clear_admin_password()
+            self._refresh_admin_password_status()
+            self.status.set("Saved admin credential removed from GNOME Keyring.")
+            log_event("Saved admin credential removed from desktop keyring.")
+        except Exception as exc:
+            self.messagebox.showerror("Could not remove credential",str(exc))
     def save(self):
+        new_admin_password=self.admin_password_var.get()
+        if new_admin_password:
+            try:
+                store_admin_password(new_admin_password)
+            except Exception as exc:
+                self.messagebox.showerror("Could not save admin password",str(exc))
+                return
+            self.admin_password_var.set("")
         c=load_config(); c["cloudflare_token"]=self.vars["cloudflare_token"].get().strip()
         c["public_hostname"]=self.vars["public_hostname"].get().strip().lower()
         for k in ("remote_control_enabled","terminal_enabled","admin_terminal_enabled","file_read_enabled","file_write_enabled"): c[k]=bool(self.vars[k].get())
@@ -722,7 +752,10 @@ class DesktopApp:
         if pin:
             if len(pin)<6: self.messagebox.showerror("PIN too short","Use at least 6 characters."); return
             c["owner_pin_salt"],c["owner_pin_hash"]=hash_pin(pin); self.vars["owner_pin"].set("")
-        save_config(c); self.status.set("Settings saved. PIN stored as a salted PBKDF2 hash."); log_event("Local settings saved.")
+        save_config(c)
+        self._refresh_admin_password_status()
+        self.status.set("Settings saved. PIN hash and admin credential are stored securely.")
+        log_event("Local settings saved.")
     def start(self):
         self.save(); c=load_config()
         if not c["owner_pin_hash"]: self.messagebox.showerror("Owner PIN required","Set an owner PIN before starting."); return
@@ -738,26 +771,87 @@ class DesktopApp:
         self.start_tunnel(c["cloudflare_token"])
         self.status.set(f"Starting MCP: {resource_url()}  |  Local health: http://127.0.0.1:{PORT}/health")
         log_event("MCP server start requested.")
+    def _set_tunnel_indicator(self,state,connections=None):
+        if state=="RUNNING":
+            detail=f" ({connections} edge connections)" if connections is not None else ""
+            label="●  Cloudflare Tunnel: RUNNING"+detail; color="#16803c"
+        elif state=="CONNECTING":
+            label="●  Cloudflare Tunnel: CONNECTING"; color="#b7791f"
+        else:
+            label="●  Cloudflare Tunnel: DOWN"; color="#b42318"
+        try:
+            self.root.after(0,lambda:self.tunnel_indicator.configure(text=label,fg=color))
+        except self.tk.TclError:
+            pass
     def start_tunnel(self,token):
         self.stop_tunnel(); binary=cloudflared_path()
-        if not binary: self.messagebox.showerror("cloudflared missing","Cloudflare connector binary is missing."); return
-        self.tunnel=subprocess.Popen([binary,"tunnel","--no-autoupdate","run"],env=external_command_env({"TUNNEL_TOKEN":token}),
-          stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,start_new_session=True)
-        threading.Thread(target=self._read_tunnel_logs,daemon=True).start()
-    def _read_tunnel_logs(self):
+        if not binary:
+            self._set_tunnel_indicator("DOWN")
+            self.messagebox.showerror("cloudflared missing","Cloudflare connector binary is missing.")
+            return
+        try:
+            self.tunnel=subprocess.Popen([binary,"tunnel","--no-autoupdate","run"],env=external_command_env({"TUNNEL_TOKEN":token}),
+              stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,start_new_session=True)
+        except Exception:
+            self._set_tunnel_indicator("DOWN")
+            logger.exception("Could not start Cloudflare tunnel process")
+            raise
+        self._tunnel_connections=0
+        self._tunnel_generation+=1
+        generation=self._tunnel_generation
+        self._set_tunnel_indicator("CONNECTING")
+        threading.Thread(target=self._read_tunnel_logs,args=(self.tunnel,generation),daemon=True).start()
+        self.root.after(1000,lambda:self._monitor_tunnel(generation))
+    def _monitor_tunnel(self,generation):
+        if generation!=self._tunnel_generation:
+            return
         proc=self.tunnel
-        if not proc or not proc.stdout: return
+        if proc is None:
+            self._set_tunnel_indicator("DOWN")
+            return
+        code=proc.poll()
+        if code is not None:
+            self.tunnel=None
+            self._tunnel_connections=0
+            self._set_tunnel_indicator("DOWN")
+            log_event(f"Cloudflare tunnel process exited with code {code}.")
+            return
+        self.root.after(1000,lambda:self._monitor_tunnel(generation))
+    def _read_tunnel_logs(self,proc,generation):
+        if not proc or not proc.stdout:
+            return
         for line in proc.stdout:
-            if proc is not self.tunnel: break
-            token=load_config()["cloudflare_token"]; safe=line.replace(token,"[token-redacted]") if token else line
+            if generation!=self._tunnel_generation or proc is not self.tunnel:
+                break
+            token=load_config()["cloudflare_token"]
+            safe=line.replace(token,"[token-redacted]") if token else line
             log_event("cloudflared: "+safe.strip())
-            self.root.after(0,lambda s=safe.strip()[-180:]:self.status.set("Tunnel: "+s))
+            if "Registered tunnel connection" in line:
+                self._tunnel_connections+=1
+                self._set_tunnel_indicator("RUNNING",self._tunnel_connections)
+            elif "Unregistered tunnel connection" in line:
+                self._tunnel_connections=max(0,self._tunnel_connections-1)
+                if self._tunnel_connections:
+                    self._set_tunnel_indicator("RUNNING",self._tunnel_connections)
+                else:
+                    self._set_tunnel_indicator("CONNECTING")
+            elif "Retrying connection" in line and self._tunnel_connections==0:
+                self._set_tunnel_indicator("CONNECTING")
+            try:
+                self.root.after(0,lambda line_text=safe.strip()[-180:]:self.status.set("Tunnel: "+line_text))
+            except self.tk.TclError:
+                break
     def stop_tunnel(self):
-        if self.tunnel and self.tunnel.poll() is None:
-            self.tunnel.terminate()
-            try:self.tunnel.wait(timeout=5)
-            except subprocess.TimeoutExpired:self.tunnel.kill()
-        self.tunnel=None; log_event("Cloudflare tunnel stopped.")
+        self._tunnel_generation+=1
+        proc=self.tunnel
+        self.tunnel=None
+        if proc and proc.poll() is None:
+            proc.terminate()
+            try:proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:proc.kill()
+        self._tunnel_connections=0
+        self._set_tunnel_indicator("DOWN")
+        log_event("Cloudflare tunnel stopped.")
     def close(self):
         self.stop_tunnel(); self.root.destroy()
     def run(self): self.root.mainloop()
