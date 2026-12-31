@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Semanty Ubuntu Desktop Agent: protected local desktop controls exposed through MCP."""
 from __future__ import annotations
-import base64, hashlib, html, json, os, re, secrets, shutil, sqlite3, subprocess, sys, threading, time
+import base64, functools, hashlib, html, json, logging, logging.handlers, os, queue, re, secrets, shutil, sqlite3, subprocess, sys, threading, time
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import mss, mss.tools, pyautogui, pyperclip, uvicorn
@@ -19,6 +19,50 @@ PORT=8766
 MAX_TEXT_BYTES=200_000
 CONFIG_DIR.mkdir(parents=True,exist_ok=True)
 CACHE_DIR.mkdir(parents=True,exist_ok=True)
+
+# Shared structured logging: live GUI queue + rotating, owner-only log files.
+# Request bodies, PINs, tokens, typed text and terminal command contents are
+# intentionally excluded from diagnostic messages.
+LOG_QUEUE = queue.Queue(maxsize=10000)
+class _UiQueueHandler(logging.Handler):
+    def emit(self, record):
+        try:
+            LOG_QUEUE.put_nowait(self.format(record))
+        except queue.Full:
+            pass
+
+_log_format = logging.Formatter("%(asctime)s | %(levelname)s | %(threadName)s | %(message)s")
+_file_handler = logging.handlers.RotatingFileHandler(
+    LOG_FILE, maxBytes=2_000_000, backupCount=4, encoding="utf-8"
+)
+_file_handler.setFormatter(_log_format)
+_ui_handler = _UiQueueHandler()
+_ui_handler.setFormatter(_log_format)
+_root_logger = logging.getLogger()
+_root_logger.setLevel(logging.INFO)
+_root_logger.addHandler(_file_handler)
+_root_logger.addHandler(_ui_handler)
+os.chmod(LOG_FILE, 0o600)
+logger = logging.getLogger("semanty_pc_agent")
+logger.setLevel(logging.DEBUG)
+for _noisy_logger in ("httpx", "httpcore", "urllib3"):
+    logging.getLogger(_noisy_logger).setLevel(logging.WARNING)
+
+def _uncaught_exception(exc_type, exc_value, exc_tb):
+    if issubclass(exc_type, KeyboardInterrupt):
+        sys.__excepthook__(exc_type, exc_value, exc_tb)
+        return
+    logger.critical("Uncaught main-thread exception", exc_info=(exc_type, exc_value, exc_tb))
+
+def _uncaught_thread_exception(args):
+    logger.critical(
+        "Uncaught exception in thread %s",
+        getattr(args.thread, "name", "unknown"),
+        exc_info=(args.exc_type, args.exc_value, args.exc_traceback),
+    )
+
+sys.excepthook = _uncaught_exception
+threading.excepthook = _uncaught_thread_exception
 pyautogui.PAUSE=0.15
 pyautogui.FAILSAFE=True
 DEFAULT={"public_hostname":"pc-mcp.semanty.tech","cloudflare_token":"","owner_pin_salt":"","owner_pin_hash":"","remote_control_enabled":False,"terminal_enabled":False,"file_write_enabled":False,"file_read_enabled":False}
@@ -52,11 +96,57 @@ with db() as c:
     """)
 
 def log_event(message):
-    stamp=time.strftime("%Y-%m-%d %H:%M:%S")
-    safe=re.sub(r"(?i)(token|password|pin)=\S+",r"\1=[redacted]",message)
-    with LOG_FILE.open("a",encoding="utf-8") as f: f.write(f"[{stamp}] {safe[:500]}\n")
-    try: os.chmod(LOG_FILE,0o600)
-    except OSError: pass
+    safe=re.sub(r"(?i)(token|password|pin)=\S+",r"\1=[redacted]",str(message))
+    logger.info("%s", safe[:2000])
+
+def logged_tool(fn):
+    """Log MCP tool lifecycle and safe argument names, never argument values."""
+    @functools.wraps(fn)
+    def wrapped(*args, **kwargs):
+        arg_names = list(fn.__code__.co_varnames[:fn.__code__.co_argcount])
+        logger.info("MCP TOOL START %s | arguments=%s", fn.__name__, ",".join(arg_names) or "none")
+        started = time.monotonic()
+        try:
+            result = fn(*args, **kwargs)
+        except Exception:
+            logger.exception("MCP TOOL ERROR %s", fn.__name__)
+            raise
+        elapsed = (time.monotonic() - started) * 1000
+        if isinstance(result, list):
+            summary = f"{len(result)} item(s)"
+        elif isinstance(result, dict):
+            summary = "fields=" + ",".join(sorted(result.keys())[:20])
+        else:
+            summary = type(result).__name__
+        logger.info("MCP TOOL OK %s | %s | %.0f ms", fn.__name__, summary, elapsed)
+        return result
+    return wrapped
+
+class RequestLogMiddleware:
+    """Record HTTP method/path/status and trace uncaught ASGI exceptions."""
+    def __init__(self, app):
+        self.app = app
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        method = scope.get("method", "?")
+        path = scope.get("path", "?")  # query string intentionally excluded
+        started = time.monotonic()
+        status = 0
+        async def send_logged(message):
+            nonlocal status
+            if message.get("type") == "http.response.start":
+                status = message.get("status", 0)
+            await send(message)
+        try:
+            await self.app(scope, receive, send_logged)
+        except BaseException:
+            logger.exception("HTTP HANDLER ERROR %s %s", method, path)
+            raise
+        finally:
+            elapsed = (time.monotonic() - started) * 1000
+            logger.info("HTTP %s %s -> %s | %.0f ms", method, path, status or "no-response", elapsed)
 
 def token_hash(v): return hashlib.sha256(v.encode()).hexdigest()
 def hash_pin(pin):
@@ -216,6 +306,7 @@ def home_path(value):
     return target
 
 @mcp.tool()
+@logged_tool
 def pc_status()->dict:
     """Show Ubuntu agent status, desktop session, MCP URL, and local permission switches."""
     c=load_config()
@@ -225,6 +316,7 @@ def pc_status()->dict:
       "terminal_enabled":c["terminal_enabled"],"file_write_enabled":c["file_write_enabled"]}
 
 @mcp.tool()
+@logged_tool
 def pc_screenshot()->Image:
     """Capture the Ubuntu desktop. Inspect a fresh screenshot before and after each interaction."""
     desktop_ready()
@@ -235,6 +327,7 @@ def pc_screenshot()->Image:
     log_event("Desktop screenshot captured."); return Image(path=str(path))
 
 @mcp.tool()
+@logged_tool
 def pc_click(x:int,y:int,button:str="left",clicks:int=1)->dict:
     """Click a visible desktop target by coordinates; inspect a screenshot first."""
     desktop_ready()
@@ -243,6 +336,7 @@ def pc_click(x:int,y:int,button:str="left",clicks:int=1)->dict:
     log_event(f"Mouse click at {x},{y} ({button}, {clicks})."); return {"ok":True,"x":x,"y":y,"button":button,"clicks":clicks}
 
 @mcp.tool()
+@logged_tool
 def pc_type_text(text:str)->dict:
     """Paste text into the focused field. Text content is never stored in the agent log."""
     desktop_ready()
@@ -251,6 +345,7 @@ def pc_type_text(text:str)->dict:
     log_event(f"Text pasted ({len(text)} characters)."); return {"ok":True,"characters":len(text)}
 
 @mcp.tool()
+@logged_tool
 def pc_press_key(key:str)->dict:
     """Press one supported key, such as enter, tab, esc, ctrl, or f5."""
     desktop_ready()
@@ -260,6 +355,7 @@ def pc_press_key(key:str)->dict:
 
 
 @mcp.tool()
+@logged_tool
 def pc_hotkey(keys:list[str])->dict:
     """Send a keyboard shortcut such as [ctrl, l] or [alt, tab]."""
     desktop_ready()
@@ -269,6 +365,7 @@ def pc_hotkey(keys:list[str])->dict:
     return {"ok":True,"keys":keys}
 
 @mcp.tool()
+@logged_tool
 def pc_scroll(amount:int,x:int|None=None,y:int|None=None)->dict:
     """Scroll at the pointer or at the supplied screen position."""
     desktop_ready()
@@ -278,6 +375,7 @@ def pc_scroll(amount:int,x:int|None=None,y:int|None=None)->dict:
     pyautogui.scroll(amount); log_event(f"Desktop scrolled by {amount}."); return {"ok":True,"amount":amount}
 
 @mcp.tool()
+@logged_tool
 def pc_open_app(app:str)->dict:
     """Launch an installed Ubuntu application by executable name or desktop application ID."""
     desktop_ready()
@@ -293,6 +391,7 @@ def pc_open_app(app:str)->dict:
     log_event(f"Application launched: {app}."); return {"ok":True,"pid":proc.pid,"application":app}
 
 @mcp.tool()
+@logged_tool
 def pc_run_command(command:str,timeout_seconds:int=20)->dict:
     """Run a non-root command only when Remote Terminal is enabled in the local app."""
     if not load_config()["terminal_enabled"]: raise PermissionError("Remote Terminal is disabled in the local app.")
@@ -305,6 +404,7 @@ def pc_run_command(command:str,timeout_seconds:int=20)->dict:
     return {"returncode":result.returncode,"stdout":result.stdout[-12000:],"stderr":result.stderr[-12000:]}
 
 @mcp.tool()
+@logged_tool
 def pc_list_files(path:str=".")->list[dict]:
     """List files and folders inside the Ubuntu user's home directory."""
     if not load_config()["file_read_enabled"]: raise PermissionError("Remote Home-folder reads are disabled in the local app.")
@@ -317,6 +417,7 @@ def pc_list_files(path:str=".")->list[dict]:
     return out
 
 @mcp.tool()
+@logged_tool
 def pc_read_text_file(path:str)->dict:
     """Read a UTF-8 text file inside Home, limited to 200 KB."""
     if not load_config()["file_read_enabled"]: raise PermissionError("Remote Home-folder reads are disabled in the local app.")
@@ -327,6 +428,7 @@ def pc_read_text_file(path:str)->dict:
     return {"path":str(p),"content":data.decode("utf-8"),"size_bytes":len(data)}
 
 @mcp.tool()
+@logged_tool
 def pc_write_text_file(path:str,content:str,overwrite:bool=False)->dict:
     """Write a UTF-8 text file inside Home only when File Writes is enabled locally."""
     if not load_config()["file_write_enabled"]: raise PermissionError("Remote File Writes are disabled in the local app.")
@@ -347,8 +449,9 @@ class DesktopApp:
         import tkinter as tk
         from tkinter import messagebox
         self.tk=tk; self.messagebox=messagebox; self.root=tk.Tk()
-        self.root.title("Semanty PC Agent"); self.root.geometry("560x560"); self.root.minsize(480,500)
+        self.root.title("Semanty PC Agent"); self.root.geometry("700x780"); self.root.minsize(560,620)
         self.server_started=False; self.tunnel=None; self.vars={}
+        self.root.report_callback_exception = self._report_callback_exception
         c=load_config()
         self._field("Cloudflare Tunnel token","cloudflare_token",c["cloudflare_token"],"•")
         self._field("Public hostname","public_hostname",c["public_hostname"])
@@ -361,9 +464,73 @@ class DesktopApp:
         tk.Button(row,text="Start MCP + Tunnel",command=self.start).pack(side="left",padx=8)
         tk.Button(row,text="Stop Tunnel",command=self.stop_tunnel).pack(side="left")
         self.status=tk.StringVar(value="Stopped")
-        tk.Label(self.root,textvariable=self.status,anchor="w",justify="left",wraplength=510).pack(fill="x",padx=22,pady=8)
-        tk.Label(self.root,text="Cloudflare hostname route must point to http://localhost:8766. Xorg is required for desktop interaction.",wraplength=510,justify="left").pack(fill="x",padx=22,pady=8)
+        tk.Label(self.root,textvariable=self.status,anchor="w",justify="left",wraplength=640).pack(fill="x",padx=22,pady=5)
+
+        log_frame=tk.LabelFrame(self.root,text="Live activity and error log")
+        log_frame.pack(fill="both",expand=True,padx=18,pady=8)
+        log_toolbar=tk.Frame(log_frame); log_toolbar.pack(fill="x",padx=6,pady=5)
+        tk.Button(log_toolbar,text="Copy all logs",command=self.copy_logs).pack(side="left")
+        tk.Label(log_toolbar,text="Auto-follow enabled").pack(side="right")
+        log_body=tk.Frame(log_frame); log_body.pack(fill="both",expand=True,padx=6,pady=(0,6))
+        self.log_text=tk.Text(log_body,wrap="word",height=16,state="disabled",font=("TkFixedFont",9))
+        log_scroll=tk.Scrollbar(log_body,orient="vertical",command=self.log_text.yview)
+        self.log_text.configure(yscrollcommand=log_scroll.set)
+        log_scroll.pack(side="right",fill="y")
+        self.log_text.pack(side="left",fill="both",expand=True)
+
+        tk.Label(self.root,text="Cloudflare hostname route must point to http://127.0.0.1:8766. Xorg is required for desktop interaction.",wraplength=640,justify="left").pack(fill="x",padx=22,pady=8)
         self.root.protocol("WM_DELETE_WINDOW",self.close)
+        log_event("Desktop control panel opened.")
+        self.root.after(100,self._drain_logs)
+    def _report_callback_exception(self, exc, value, tb):
+        logger.error("Tkinter callback exception", exc_info=(exc, value, tb))
+        try:
+            self.status.set("A GUI operation failed; see the live log for details.")
+        except Exception:
+            pass
+    def _drain_logs(self):
+        lines=[]
+        while True:
+            try:
+                lines.append(LOG_QUEUE.get_nowait())
+            except queue.Empty:
+                break
+        if lines:
+            try:
+                self.log_text.configure(state="normal")
+                self.log_text.insert("end","\\n".join(lines)+"\\n")
+                current=int(self.log_text.index("end-1c").split(".")[0])
+                if current>5000:
+                    self.log_text.delete("1.0",f"{current-5000}.0")
+                self.log_text.see("end")
+                self.log_text.configure(state="disabled")
+            except Exception:
+                logger.exception("Could not update the live log panel")
+        try:
+            self.root.after(120,self._drain_logs)
+        except self.tk.TclError:
+            pass
+    def copy_logs(self):
+        try:
+            log_event("User requested a copy of the complete available log history.")
+            files=[LOG_FILE.with_name(LOG_FILE.name+f".{i}") for i in range(4,0,-1)]+[LOG_FILE]
+            chunks=[]
+            for path in files:
+                if path.is_file():
+                    chunks.append(f"===== {path.name} =====\\n"+path.read_text(encoding="utf-8",errors="replace"))
+            content="\\n".join(chunks)
+            if not content:
+                self.log_text.configure(state="normal")
+                content=self.log_text.get("1.0","end-1c")
+                self.log_text.configure(state="disabled")
+            self.root.clipboard_clear()
+            self.root.clipboard_append(content)
+            self.root.update_idletasks()
+            self.status.set(f"Copied {len(content):,} characters of logs to clipboard.")
+            logger.info("Complete log history copied to clipboard (%s characters).",len(content))
+        except Exception:
+            logger.exception("Failed to copy logs to clipboard")
+            self.status.set("Could not copy logs; see the error details in the log panel.")
     def _field(self,label,key,value,show=None):
         tk=self.tk; tk.Label(self.root,text=label,anchor="w").pack(fill="x",padx=22,pady=(10,2))
         v=tk.StringVar(value=value); tk.Entry(self.root,textvariable=v,show=show or "").pack(fill="x",padx=22); self.vars[key]=v
@@ -382,7 +549,11 @@ class DesktopApp:
         if not c["cloudflare_token"]: self.messagebox.showerror("Tunnel token required","Paste your Cloudflare Tunnel token."); return
         if not re.fullmatch(r"[a-z0-9.-]+",c["public_hostname"]): self.messagebox.showerror("Invalid hostname","Enter a hostname such as pc-mcp.semanty.tech."); return
         if not self.server_started:
-            threading.Thread(target=lambda:uvicorn.run(create_app(),host="127.0.0.1",port=PORT,log_level="warning"),daemon=True).start()
+            logger.info("Starting MCP HTTP server on 127.0.0.1:%s",PORT)
+            threading.Thread(
+                target=lambda:uvicorn.run(create_app(),host="127.0.0.1",port=PORT,log_level="info",log_config=None,access_log=False),
+                daemon=True,name="mcp-http-server"
+            ).start()
             self.server_started=True; time.sleep(0.7)
         self.start_tunnel(c["cloudflare_token"])
         self.status.set(f"Starting MCP: {resource_url()}  |  Local health: http://127.0.0.1:{PORT}/health")
@@ -411,6 +582,27 @@ class DesktopApp:
         self.stop_tunnel(); self.root.destroy()
     def run(self): self.root.mainloop()
 
-def create_app(): return AuthGate(mcp.streamable_http_app())
+def create_app():
+    # Keep DNS-rebinding protection enabled, but allow the dedicated public
+    # Cloudflare hostname. Host validation is applied by the Streamable HTTP app.
+    from mcp.server.transport_security import TransportSecuritySettings
+    transport_security = TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=[
+            "pc-mcp.semanty.tech",
+            "pc-mcp.semanty.tech:*",
+            "127.0.0.1",
+            "127.0.0.1:*",
+            "localhost",
+            "localhost:*",
+        ],
+        allowed_origins=[
+            "https://pc-mcp.semanty.tech",
+            "http://127.0.0.1",
+            "http://localhost",
+        ],
+    )
+    app = mcp.streamable_http_app(transport_security=transport_security)
+    return RequestLogMiddleware(AuthGate(app))
 def main(): DesktopApp().run()
 if __name__=="__main__": main()
