@@ -4,7 +4,7 @@ from __future__ import annotations
 import base64, functools, hashlib, html, json, logging, logging.handlers, os, queue, re, secrets, shlex, shutil, sqlite3, subprocess, sys, threading, time, traceback
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
-import mss, mss.tools, pyautogui, pyperclip, uvicorn
+import uvicorn
 from mcp.server.fastmcp import FastMCP, Image
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.requests import Request
@@ -67,8 +67,6 @@ def _uncaught_thread_exception(args):
 
 sys.excepthook = _uncaught_exception
 threading.excepthook = _uncaught_thread_exception
-pyautogui.PAUSE=0.15
-pyautogui.FAILSAFE=True
 DEFAULT={"public_hostname":"pc-mcp.semanty.tech","cloudflare_token":"","owner_pin_salt":"","owner_pin_hash":"","remote_control_enabled":False,"terminal_enabled":False,"admin_terminal_enabled":False,"file_write_enabled":False,"file_read_enabled":False}
 
 def load_config():
@@ -205,7 +203,10 @@ async def health(request:Request):
     c=load_config()
     return JSONResponse({"status":"ok","service":"semanty-ubuntu-desktop","mcp_endpoint":resource_url(),
       "remote_control_enabled":c["remote_control_enabled"],"terminal_enabled":c["terminal_enabled"],
-      "file_write_enabled":c["file_write_enabled"],"file_read_enabled":c["file_read_enabled"],"admin_terminal_enabled":c["admin_terminal_enabled"],"pkexec_available":bool(shutil.which("pkexec")),"session_type":os.environ.get("XDG_SESSION_TYPE","unknown")})
+      "file_write_enabled":c["file_write_enabled"],"file_read_enabled":c["file_read_enabled"],"admin_terminal_enabled":c["admin_terminal_enabled"],"pkexec_available":bool(shutil.which("pkexec")),
+      "session_type":_desktop_session_type(),"desktop":os.environ.get("XDG_CURRENT_DESKTOP",os.environ.get("DESKTOP_SESSION","unknown")),
+      "desktop_backend":desktop_backend(),"wayland_display_available":bool(os.environ.get("WAYLAND_DISPLAY")),
+      "x11_display_available":bool(os.environ.get("DISPLAY"))})
 
 @mcp.custom_route("/.well-known/oauth-protected-resource",methods=["GET"])
 async def protected_resource_root(request:Request):
@@ -327,18 +328,66 @@ class AuthGate:
                 await send({"type":"http.response.body","body":body}); return
         await self.app(scope,receive,send)
 
+def _desktop_session_type()->str:
+    """Return the compositor session type without assuming XWayland is present."""
+    configured=os.environ.get("XDG_SESSION_TYPE","").strip().lower()
+    if configured in {"wayland","x11"}:
+        return configured
+    if os.environ.get("WAYLAND_DISPLAY"):
+        return "wayland"
+    if os.environ.get("DISPLAY"):
+        return "x11"
+    return "unknown"
+
+
+def desktop_backend()->str:
+    """Choose the native backend for the current logged-in desktop session."""
+    session=_desktop_session_type()
+    if session=="wayland":
+        return "wayland"
+    if session=="x11" and os.environ.get("DISPLAY"):
+        return "x11"
+    return "none"
+
+
+def desktop_session_label()->str:
+    desktop=(os.environ.get("XDG_CURRENT_DESKTOP") or os.environ.get("DESKTOP_SESSION") or "Desktop unknown")
+    desktop=desktop.replace("ubuntu:GNOME","Ubuntu GNOME").replace(":", " / ")
+    session=_desktop_session_type()
+    if session=="wayland":
+        return f"{desktop} · Wayland"
+    if session=="x11":
+        return f"{desktop} · X11"
+    return f"{desktop} · no graphical session"
+
+
+def _require_desktop_session()->str:
+    backend=desktop_backend()
+    if backend=="none":
+        raise RuntimeError("No graphical desktop session is available. Launch Semanty from your logged-in Ubuntu desktop.")
+    return backend
+
+
+def _x11_controller():
+    """Import the X11-only automation backend only when an X11 session needs it."""
+    import pyautogui
+    pyautogui.PAUSE=0.15
+    pyautogui.FAILSAFE=True
+    return pyautogui
+
+
 def desktop_ready():
     cfg=load_config()
-    if not cfg["remote_control_enabled"]: raise PermissionError("Remote desktop control is disabled in the local app.")
-    session_type=os.environ.get("XDG_SESSION_TYPE","").lower()
-    if session_type=="wayland":
+    if not cfg["remote_control_enabled"]:
+        raise PermissionError("Remote desktop control is disabled in the local app.")
+    backend=_require_desktop_session()
+    if backend=="wayland":
         try:
             get_wayland_portal().ensure_session()
         except Exception as exc:
             logger.exception("Wayland portal desktop access is unavailable")
             raise RuntimeError(f"Wayland desktop access failed or was not approved: {exc}") from exc
-        return
-    if not os.environ.get("DISPLAY"): raise RuntimeError("No desktop DISPLAY is available. Start the app from your logged-in Ubuntu desktop.")
+    return backend
 
 def home_path(value):
     root=Path.home().resolve(); p=Path(value)
@@ -370,21 +419,25 @@ def pc_status()->dict:
     """Show Ubuntu agent status, desktop session, MCP URL, and local permission switches."""
     c=load_config()
     return {"service":APP_NAME,"status":"running","hostname":os.uname().nodename,"platform":sys.platform,
-      "session_type":os.environ.get("XDG_SESSION_TYPE","unknown"),"display_available":bool(os.environ.get("DISPLAY")),
-      "mcp_url":resource_url(),"remote_control_enabled":c["remote_control_enabled"],
+      "session_type":_desktop_session_type(),"desktop":os.environ.get("XDG_CURRENT_DESKTOP",os.environ.get("DESKTOP_SESSION","unknown")),
+      "desktop_backend":desktop_backend(),"wayland_display_available":bool(os.environ.get("WAYLAND_DISPLAY")),
+      "display_available":bool(os.environ.get("DISPLAY")),"mcp_url":resource_url(),"remote_control_enabled":c["remote_control_enabled"],
       "terminal_enabled":c["terminal_enabled"],"admin_terminal_enabled":c["admin_terminal_enabled"],"pkexec_available":bool(shutil.which("pkexec")),"file_read_enabled":c["file_read_enabled"],"file_write_enabled":c["file_write_enabled"]}
 
 @mcp.tool()
 @logged_tool
 def pc_screenshot()->Image:
-    """Capture the Ubuntu desktop. Inspect a fresh screenshot before and after each interaction."""
-    desktop_ready()
+    """Capture the Ubuntu desktop through the native Wayland portal or X11 backend."""
+    backend=desktop_ready()
     path=CACHE_DIR/f"screen-{int(time.time()*1000)}.png"
-    if os.environ.get("XDG_SESSION_TYPE","").lower()=="wayland":
+    if backend=="wayland":
         get_wayland_portal().screenshot(str(path))
     else:
+        import mss
+        import mss.tools
         with mss.mss() as s:
-            if len(s.monitors)<2: raise RuntimeError("No active monitor detected.")
+            if len(s.monitors)<2:
+                raise RuntimeError("No active monitor detected.")
             shot=s.grab(s.monitors[1])
             mss.tools.to_png(shot.rgb,shot.size,output=str(path))
     log_event("Desktop screenshot captured."); return Image(path=str(path))
@@ -392,39 +445,54 @@ def pc_screenshot()->Image:
 @mcp.tool()
 @logged_tool
 def pc_click(x:int,y:int,button:str="left",clicks:int=1)->dict:
-    """Click a visible desktop target by coordinates; inspect a screenshot first."""
-    desktop_ready()
-    if button not in {"left","right","middle"} or not 1<=clicks<=2: raise ValueError("Use left/right/middle and one or two clicks.")
-    if os.environ.get("XDG_SESSION_TYPE","").lower()=="wayland":
+    """Click a visible desktop target using the active session's native input backend."""
+    backend=desktop_ready()
+    if button not in {"left","right","middle"} or not 1<=clicks<=2:
+        raise ValueError("Use left/right/middle and one or two clicks.")
+    if backend=="wayland":
         get_wayland_portal().click(int(x),int(y),button,int(clicks))
     else:
-        pyautogui.click(x=int(x),y=int(y),button=button,clicks=int(clicks))
+        _x11_controller().click(x=int(x),y=int(y),button=button,clicks=int(clicks))
     log_event(f"Mouse click at {x},{y} ({button}, {clicks})."); return {"ok":True,"x":x,"y":y,"button":button,"clicks":clicks}
 
 @mcp.tool()
 @logged_tool
 def pc_type_text(text:str)->dict:
-    """Paste text into the focused field. Text content is never stored in the agent log."""
-    desktop_ready()
-    if len(text)>20_000: raise ValueError("Limit is 20,000 characters per action.")
-    pyperclip.copy(text)
-    if os.environ.get("XDG_SESSION_TYPE","").lower()=="wayland":
+    """Paste text using the Wayland clipboard provider or the X11 clipboard backend."""
+    backend=desktop_ready()
+    if len(text)>20_000:
+        raise ValueError("Limit is 20,000 characters per action.")
+    if backend=="wayland":
+        wl_copy=shutil.which("wl-copy")
+        if not wl_copy:
+            raise RuntimeError("Wayland clipboard support is missing. Install the wl-clipboard package.")
+        copied=subprocess.run(
+            [wl_copy,"--type","text/plain;charset=utf-8"],
+            input=text,capture_output=True,text=True,timeout=15,
+            env=external_command_env()
+        )
+        if copied.returncode!=0:
+            detail=(copied.stderr or copied.stdout or "wl-copy failed").strip()[-500:]
+            raise RuntimeError(f"Could not place text on the Wayland clipboard: {detail}")
         get_wayland_portal().hotkey(["ctrl","v"])
     else:
-        pyautogui.hotkey("ctrl","v")
+        import pyperclip
+        pyperclip.copy(text)
+        _x11_controller().hotkey("ctrl","v")
     log_event(f"Text pasted ({len(text)} characters)."); return {"ok":True,"characters":len(text)}
 
 @mcp.tool()
 @logged_tool
 def pc_press_key(key:str)->dict:
     """Press one supported key, such as enter, tab, esc, ctrl, or f5."""
-    desktop_ready()
+    backend=desktop_ready()
     allowed={"enter","tab","esc","escape","space","backspace","delete","up","down","left","right","home","end","pageup","pagedown","ctrl","alt","shift","super","win","f1","f2","f3","f4","f5","f6","f7","f8","f9","f10","f11","f12"}
-    if key.lower() not in allowed: raise ValueError("Unsupported key name.")
-    if os.environ.get("XDG_SESSION_TYPE","").lower()=="wayland":
+    if key.lower() not in allowed:
+        raise ValueError("Unsupported key name.")
+    if backend=="wayland":
         get_wayland_portal().press_key(key.lower())
     else:
-        pyautogui.press(key.lower())
+        _x11_controller().press(key.lower())
     log_event(f"Key pressed: {key.lower()}."); return {"ok":True,"key":key.lower()}
 
 
@@ -432,13 +500,14 @@ def pc_press_key(key:str)->dict:
 @logged_tool
 def pc_hotkey(keys:list[str])->dict:
     """Send a keyboard shortcut such as [ctrl, l] or [alt, tab]."""
-    desktop_ready()
+    backend=desktop_ready()
     allowed={"ctrl","alt","shift","super","win","enter","tab","esc","space","backspace","delete","up","down","left","right","home","end","pageup","pagedown","a","c","v","x","z","y","s","l","t","w","f","r","d"}
-    if not 2<=len(keys)<=4 or any(k.lower() not in allowed for k in keys): raise ValueError("Use two to four supported shortcut keys.")
-    if os.environ.get("XDG_SESSION_TYPE","").lower()=="wayland":
+    if not 2<=len(keys)<=4 or any(k.lower() not in allowed for k in keys):
+        raise ValueError("Use two to four supported shortcut keys.")
+    if backend=="wayland":
         get_wayland_portal().hotkey([k.lower() for k in keys])
     else:
-        pyautogui.hotkey(*[k.lower() for k in keys])
+        _x11_controller().hotkey(*[k.lower() for k in keys])
     log_event("Keyboard shortcut sent: "+ "+".join(keys)+".")
     return {"ok":True,"keys":keys}
 
@@ -446,21 +515,27 @@ def pc_hotkey(keys:list[str])->dict:
 @logged_tool
 def pc_scroll(amount:int,x:int|None=None,y:int|None=None)->dict:
     """Scroll at the pointer or at the supplied screen position."""
-    desktop_ready()
-    if not -20<=amount<=20: raise ValueError("amount must be between -20 and 20.")
-    if (x is None) != (y is None): raise ValueError("Provide both x and y, or neither.")
-    if os.environ.get("XDG_SESSION_TYPE","").lower()=="wayland":
+    backend=desktop_ready()
+    if not -20<=amount<=20:
+        raise ValueError("amount must be between -20 and 20.")
+    if (x is None) != (y is None):
+        raise ValueError("Provide both x and y, or neither.")
+    if backend=="wayland":
         get_wayland_portal().scroll(int(amount),x,y)
     else:
-        if x is not None and y is not None: pyautogui.moveTo(x,y)
-        pyautogui.scroll(amount)
+        controller=_x11_controller()
+        if x is not None and y is not None:
+            controller.moveTo(x,y)
+        controller.scroll(amount)
     log_event(f"Desktop scrolled by {amount}."); return {"ok":True,"amount":amount}
 
 @mcp.tool()
 @logged_tool
 def pc_open_app(app:str)->dict:
     """Launch an installed Ubuntu application by executable name or desktop application ID."""
-    desktop_ready()
+    if not load_config()["remote_control_enabled"]:
+        raise PermissionError("Remote desktop and application control is disabled in the local app.")
+    _require_desktop_session()
     if not app or len(app)>180 or any(c in app for c in "\n\r;|&$"): raise ValueError("Provide one app executable or desktop ID.")
     if app.endswith(".desktop"):
         cmd=shutil.which("gtk-launch")
@@ -712,6 +787,10 @@ class DesktopApp:
         tk.Button(row,text="Stop Tunnel",command=self.stop_tunnel).pack(side="left")
         self.status=tk.StringVar(value="Stopped")
         tk.Label(self.root,textvariable=self.status,anchor="w",justify="left",wraplength=710,font=("TkDefaultFont",8)).pack(fill="x",padx=18,pady=(0,1))
+        backend=desktop_backend()
+        backend_name="GNOME/XDG Portal" if backend=="wayland" else ("X11 compatibility" if backend=="x11" else "not detected")
+        self.desktop_info=tk.StringVar(value=f"Desktop: {desktop_session_label()}  •  Control backend: {backend_name}")
+        tk.Label(self.root,textvariable=self.desktop_info,anchor="w",font=("TkDefaultFont",8),fg="#555").pack(fill="x",padx=18,pady=(0,1))
         self.tunnel_indicator=tk.Label(self.root,text="●  Cloudflare Tunnel: DOWN",anchor="w",justify="left",fg="#b42318",font=("TkDefaultFont",9,"bold"))
         self.tunnel_indicator.pack(fill="x",padx=18,pady=(0,1))
 
@@ -729,7 +808,7 @@ class DesktopApp:
 
         tk.Label(
             self.root,
-            text="Cloudflare hostname route: http://127.0.0.1:8766  •  GNOME Wayland and Xorg supported",
+            text="Cloudflare hostname route: http://127.0.0.1:8766  •  GNOME Wayland native  •  Xorg fallback  •  XFCE optional",
             wraplength=710,justify="left",fg="#555",font=("TkDefaultFont",8)
         ).pack(fill="x",padx=16,pady=(0,2))
         self.root.protocol("WM_DELETE_WINDOW",self.close)
