@@ -655,8 +655,8 @@ class DesktopApp:
         from tkinter import messagebox
         self.tk=tk; self.messagebox=messagebox; self.root=tk.Tk()
         self.root.title("Semanty PC Agent")
-        self.root.geometry("760x700")
-        self.root.minsize(620,560)
+        self.root.geometry("760x520")
+        self.root.minsize(620,440)
         self.root.resizable(True,True)
         self.server_started=False; self.tunnel=None; self.vars={}
         self._tunnel_generation=0; self._tunnel_connections=0
@@ -666,7 +666,7 @@ class DesktopApp:
         # Compact two-column settings layout keeps the live log visible on
         # normal laptop displays without requiring a tall window.
         settings=tk.Frame(self.root)
-        settings.pack(fill="x",padx=12,pady=(8,2))
+        settings.pack(fill="x",padx=12,pady=(6,1))
         settings.grid_columnconfigure(0,weight=1)
         settings.grid_columnconfigure(1,weight=1)
         self._field("Cloudflare Tunnel token","cloudflare_token",c["cloudflare_token"],"•",settings,0,0)
@@ -685,7 +685,7 @@ class DesktopApp:
         tk.Label(settings,textvariable=self.admin_password_status,anchor="w",fg="#555").grid(row=2,column=1,sticky="w",padx=7,pady=(0,2))
 
         permissions=tk.Frame(self.root)
-        permissions.pack(fill="x",padx=16,pady=(2,0))
+        permissions.pack(fill="x",padx=16,pady=(1,0))
         permission_items=[
             ("remote_control_enabled","Remote mouse, keyboard and screenshots"),
             ("terminal_enabled","Remote terminal (non-root)"),
@@ -704,24 +704,24 @@ class DesktopApp:
             self.root,
             text="Admin access lets authorized MCP clients run root commands. The saved password stays in GNOME Keyring; turn this switch off to revoke access.",
             wraplength=710,justify="left",fg="#555",font=("TkDefaultFont",8)
-        ).pack(anchor="w",padx=18,pady=(2,4))
+        ).pack(anchor="w",padx=18,pady=(1,2))
 
-        row=tk.Frame(self.root); row.pack(fill="x",padx=16,pady=(2,4))
+        row=tk.Frame(self.root); row.pack(fill="x",padx=16,pady=(1,2))
         tk.Button(row,text="Save settings",command=self.save).pack(side="left")
         tk.Button(row,text="Start MCP + Tunnel",command=self.start).pack(side="left",padx=6)
         tk.Button(row,text="Stop Tunnel",command=self.stop_tunnel).pack(side="left")
         self.status=tk.StringVar(value="Stopped")
-        tk.Label(self.root,textvariable=self.status,anchor="w",justify="left",wraplength=710,font=("TkDefaultFont",8)).pack(fill="x",padx=18,pady=(1,2))
+        tk.Label(self.root,textvariable=self.status,anchor="w",justify="left",wraplength=710,font=("TkDefaultFont",8)).pack(fill="x",padx=18,pady=(0,1))
         self.tunnel_indicator=tk.Label(self.root,text="●  Cloudflare Tunnel: DOWN",anchor="w",justify="left",fg="#b42318",font=("TkDefaultFont",9,"bold"))
-        self.tunnel_indicator.pack(fill="x",padx=18,pady=(0,2))
+        self.tunnel_indicator.pack(fill="x",padx=18,pady=(0,1))
 
         log_frame=tk.LabelFrame(self.root,text="Live activity and error log")
-        log_frame.pack(fill="both",expand=True,padx=12,pady=(3,5))
-        log_toolbar=tk.Frame(log_frame); log_toolbar.pack(fill="x",padx=5,pady=3)
+        log_frame.pack(fill="both",expand=True,padx=12,pady=(2,3))
+        log_toolbar=tk.Frame(log_frame); log_toolbar.pack(fill="x",padx=5,pady=2)
         tk.Button(log_toolbar,text="Copy all logs",command=self.copy_logs).pack(side="left")
         tk.Label(log_toolbar,text="Auto-follow enabled").pack(side="right")
-        log_body=tk.Frame(log_frame); log_body.pack(fill="both",expand=True,padx=5,pady=(0,5))
-        self.log_text=tk.Text(log_body,wrap="word",height=10,state="disabled",font=("TkFixedFont",8))
+        log_body=tk.Frame(log_frame); log_body.pack(fill="both",expand=True,padx=4,pady=(0,3))
+        self.log_text=tk.Text(log_body,wrap="word",height=8,state="disabled",font=("TkFixedFont",8))
         log_scroll=tk.Scrollbar(log_body,orient="vertical",command=self.log_text.yview)
         self.log_text.configure(yscrollcommand=log_scroll.set)
         log_scroll.pack(side="right",fill="y")
@@ -731,7 +731,7 @@ class DesktopApp:
             self.root,
             text="Cloudflare hostname route: http://127.0.0.1:8766  •  GNOME Wayland and Xorg supported",
             wraplength=710,justify="left",fg="#555",font=("TkDefaultFont",8)
-        ).pack(fill="x",padx=16,pady=(0,5))
+        ).pack(fill="x",padx=16,pady=(0,2))
         self.root.protocol("WM_DELETE_WINDOW",self.close)
         log_event("Desktop control panel opened.")
         self.root.after(100,self._drain_logs)
