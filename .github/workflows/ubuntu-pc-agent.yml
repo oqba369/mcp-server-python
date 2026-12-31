@@ -33,6 +33,19 @@ jobs:
         env:
           APP_VERSION: 0.1.${{ github.run_number }}
         run: bash ubuntu_pc/build_deb.sh
+      - name: Install and smoke-test the packaged desktop app
+        run: |
+          sudo apt-get install -y ./dist/semanty-pc-agent_0.1.${{ github.run_number }}_amd64.deb
+          test -x /usr/bin/semanty-pc-agent
+          set +e
+          timeout --signal=TERM 8s xvfb-run -a semanty-pc-agent >/tmp/semanty-pc-agent-smoke.log 2>&1
+          code=$?
+          set -e
+          if [ "$code" -ne 124 ]; then
+            cat /tmp/semanty-pc-agent-smoke.log
+            echo "The desktop app failed its GUI startup smoke test (exit $code)."
+            exit 1
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: semanty-pc-agent-deb
