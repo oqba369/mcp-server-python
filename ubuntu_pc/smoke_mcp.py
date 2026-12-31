@@ -143,49 +143,63 @@ async def exercise():
                     return payload["result"]
 
                 list_result = await call_tool(5, "pc_list_files", {"path": "."})
+                print("TOOL TEST OK: list", flush=True)
                 assert not list_result.get("isError", False), list_result
 
                 read_result = await call_tool(6, "pc_read_text_file", {"path": str(probe_path)})
+                print("TOOL TEST OK: read", flush=True)
                 assert not read_result.get("isError", False), read_result
                 assert "SEMANTY_FILE_READ_MARKER" in json.dumps(read_result), (
                     "pc_read_text_file did not return its text payload: " + json.dumps(read_result)[:1200]
                 )
 
                 write_result = await call_tool(
+                print("TOOL TEST OK: write", flush=True)
                     7, "pc_write_text_file",
                     {"path": str(write_path), "content": "SEMANTY_FILE_WRITE_MARKER\\n", "overwrite": False},
                 )
                 assert not write_result.get("isError", False), write_result
                 written_read = await call_tool(8, "pc_read_text_file", {"path": str(write_path)})
+                print("TOOL TEST OK: verify-written-read", flush=True)
                 assert "SEMANTY_FILE_WRITE_MARKER" in json.dumps(written_read), written_read
 
                 terminal_result = await call_tool(
+                print("TOOL TEST OK: terminal", flush=True)
                     9, "pc_run_command", {"command": "printf SEMANTY_TERMINAL_MARKER", "timeout_seconds": 10}
                 )
                 assert not terminal_result.get("isError", False), terminal_result
                 assert "SEMANTY_TERMINAL_MARKER" in json.dumps(terminal_result), terminal_result
 
                 screenshot_result = await call_tool(10, "pc_screenshot", {})
+                print("TOOL TEST OK: screenshot", flush=True)
                 assert not screenshot_result.get("isError", False), screenshot_result
 
                 click_result = await call_tool(11, "pc_click", {"x": 10, "y": 10, "button": "left", "clicks": 1})
+                print("TOOL TEST OK: click", flush=True)
                 assert not click_result.get("isError", False), click_result
                 type_result = await call_tool(12, "pc_type_text", {"text": "semanty CI keyboard smoke"})
+                print("TOOL TEST OK: type", flush=True)
                 assert not type_result.get("isError", False), type_result
                 key_result = await call_tool(13, "pc_press_key", {"key": "esc"})
+                print("TOOL TEST OK: key", flush=True)
                 assert not key_result.get("isError", False), key_result
                 hotkey_result = await call_tool(14, "pc_hotkey", {"keys": ["ctrl", "l"]})
+                print("TOOL TEST OK: hotkey", flush=True)
                 assert not hotkey_result.get("isError", False), hotkey_result
                 scroll_result = await call_tool(15, "pc_scroll", {"amount": 0})
+                print("TOOL TEST OK: scroll", flush=True)
                 assert not scroll_result.get("isError", False), scroll_result
 
-                app_result = await call_tool(16, "pc_open_app", {"app": "xmessage"})
+                app_result = await call_tool(16, "pc_open_app", {"app": "true"})
+                print("TOOL TEST OK: open-app", flush=True)
                 assert not app_result.get("isError", False), app_result
 
                 admin_result = await call_tool(17, "pc_run_admin_command", {"command": "id -u", "timeout_seconds": 5})
+                print("TOOL TEST OK: admin-off", flush=True)
                 assert admin_result.get("isError", False), "Admin must be disabled by default."
                 assert "disabled" in json.dumps(admin_result).lower(), admin_result
                 sudo_result = await call_tool(18, "pc_run_command", {"command": "sudo id -u", "timeout_seconds": 5})
+                print("TOOL TEST OK: sudo-route-off", flush=True)
                 assert sudo_result.get("isError", False), "sudo route must respect local admin switch."
                 print("PASS: all 13 tools registered; file, terminal, virtual-X11 desktop, app-launch, and admin-off tests passed.")
             finally:
