@@ -1,0 +1,391 @@
+#!/usr/bin/env python3
+"""Semanty Ubuntu Desktop Agent: protected local desktop controls exposed through MCP."""
+from __future__ import annotations
+import base64, hashlib, html, json, os, re, secrets, shutil, sqlite3, subprocess, sys, threading, time
+from pathlib import Path
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+import mss, mss.tools, pyautogui, pyperclip, uvicorn
+from mcp.server.fastmcp import FastMCP, Image
+from starlette.requests import Request
+from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
+
+APP_NAME="Semanty PC Agent"
+CONFIG_DIR=Path.home()/".config"/"semanty-pc-agent"
+CACHE_DIR=Path.home()/".cache"/"semanty-pc-agent"
+CONFIG_FILE=CONFIG_DIR/"config.json"
+DB_FILE=CONFIG_DIR/"oauth.sqlite3"
+LOG_FILE=CONFIG_DIR/"agent.log"
+PORT=8766
+MAX_TEXT_BYTES=200_000
+CONFIG_DIR.mkdir(parents=True,exist_ok=True)
+CACHE_DIR.mkdir(parents=True,exist_ok=True)
+pyautogui.PAUSE=0.15
+pyautogui.FAILSAFE=True
+DEFAULT={"public_hostname":"pc.semanty.tech","cloudflare_token":"","owner_pin_salt":"","owner_pin_hash":"","remote_control_enabled":False,"terminal_enabled":False,"file_write_enabled":False}
+
+def load_config():
+    try: return {**DEFAULT,**json.loads(CONFIG_FILE.read_text(encoding="utf-8"))}
+    except Exception: return dict(DEFAULT)
+
+def save_config(data):
+    temp=CONFIG_FILE.with_suffix(".tmp")
+    temp.write_text(json.dumps({**DEFAULT,**data},indent=2),encoding="utf-8")
+    os.chmod(temp,0o600); temp.replace(CONFIG_FILE); os.chmod(CONFIG_FILE,0o600)
+
+def public_base():
+    host=load_config()["public_hostname"].strip().lower()
+    if not re.fullmatch(r"[a-z0-9.-]+",host): host="pc.semanty.tech"
+    return "https://"+host
+
+def resource_url(): return public_base()+"/mcp"
+def db():
+    c=sqlite3.connect(DB_FILE,timeout=10); c.row_factory=sqlite3.Row
+    c.execute("PRAGMA journal_mode=WAL"); return c
+
+with db() as c:
+    c.executescript("""
+    CREATE TABLE IF NOT EXISTS clients(client_id TEXT PRIMARY KEY,client_name TEXT,redirect_uris TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS auth_requests(request_id TEXT PRIMARY KEY,client_id TEXT NOT NULL,redirect_uri TEXT NOT NULL,state TEXT NOT NULL,challenge TEXT NOT NULL,resource TEXT NOT NULL,expires INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS auth_codes(code_hash TEXT PRIMARY KEY,client_id TEXT NOT NULL,redirect_uri TEXT NOT NULL,challenge TEXT NOT NULL,resource TEXT NOT NULL,expires INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS tokens(token_hash TEXT PRIMARY KEY,client_id TEXT NOT NULL,resource TEXT NOT NULL,kind TEXT NOT NULL,expires INTEGER);
+    """)
+
+def log_event(message):
+    stamp=time.strftime("%Y-%m-%d %H:%M:%S")
+    safe=re.sub(r"(?i)(token|password|pin)=\S+",r"\1=[redacted]",message)
+    with LOG_FILE.open("a",encoding="utf-8") as f: f.write(f"[{stamp}] {safe[:500]}\n")
+    try: os.chmod(LOG_FILE,0o600)
+    except OSError: pass
+
+def token_hash(v): return hashlib.sha256(v.encode()).hexdigest()
+def hash_pin(pin):
+    salt=secrets.token_bytes(16); digest=hashlib.pbkdf2_hmac("sha256",pin.encode(),salt,210_000)
+    return salt.hex(),digest.hex()
+def pin_matches(pin):
+    cfg=load_config()
+    if not cfg["owner_pin_salt"] or not cfg["owner_pin_hash"]: return False
+    digest=hashlib.pbkdf2_hmac("sha256",pin.encode(),bytes.fromhex(cfg["owner_pin_salt"]),210_000)
+    return secrets.compare_digest(digest.hex(),cfg["owner_pin_hash"])
+def form_values(body): return dict(parse_qsl(body.decode("utf-8","replace"),keep_blank_values=True))
+def oauth_error(message,status=400):
+    return JSONResponse({"error":"invalid_request","error_description":message},status_code=status,headers={"Cache-Control":"no-store"})
+def append_query(uri,values):
+    p=urlsplit(uri); q=dict(parse_qsl(p.query,keep_blank_values=True)); q.update(values)
+    return urlunsplit((p.scheme,p.netloc,p.path,urlencode(q),p.fragment))
+
+mcp=FastMCP("Semanty Ubuntu Desktop")
+
+@mcp.custom_route("/health",methods=["GET"])
+async def health(request:Request):
+    c=load_config()
+    return JSONResponse({"status":"ok","service":"semanty-ubuntu-desktop","mcp_endpoint":resource_url(),
+      "remote_control_enabled":c["remote_control_enabled"],"terminal_enabled":c["terminal_enabled"],
+      "file_write_enabled":c["file_write_enabled"],"session_type":os.environ.get("XDG_SESSION_TYPE","unknown")})
+
+@mcp.custom_route("/.well-known/oauth-protected-resource/mcp",methods=["GET"])
+async def protected_resource(request:Request):
+    return JSONResponse({"resource":resource_url(),"authorization_servers":[public_base()],
+      "bearer_methods_supported":["header"],"scopes_supported":["mcp"],"resource_documentation":public_base()})
+
+@mcp.custom_route("/.well-known/oauth-authorization-server",methods=["GET"])
+async def authorization_server(request:Request):
+    b=public_base()
+    return JSONResponse({"issuer":b,"authorization_endpoint":b+"/oauth/authorize","token_endpoint":b+"/oauth/token",
+      "registration_endpoint":b+"/oauth/register","revocation_endpoint":b+"/oauth/revoke",
+      "response_types_supported":["code"],"response_modes_supported":["query"],
+      "grant_types_supported":["authorization_code","refresh_token"],"code_challenge_methods_supported":["S256"],
+      "token_endpoint_auth_methods_supported":["none"],"revocation_endpoint_auth_methods_supported":["none"],
+      "scopes_supported":["mcp"],"client_id_metadata_document_supported":False})
+
+@mcp.custom_route("/oauth/register",methods=["POST"])
+async def register_client(request:Request):
+    try:
+        body=await request.json(); redirects=body.get("redirect_uris",[])
+        if not isinstance(redirects,list) or not 1<=len(redirects)<=10: return oauth_error("Provide one to ten redirect_uris.")
+        if not all(isinstance(u,str) and (u.startswith("https://") or u.startswith("http://127.0.0.1") or u.startswith("http://localhost")) for u in redirects):
+            return oauth_error("Redirect URIs must use HTTPS or localhost.")
+        cid=secrets.token_urlsafe(24); redirects=sorted(set(redirects))
+        with db() as c: c.execute("INSERT INTO clients VALUES(?,?,?)",(cid,str(body.get("client_name","MCP client"))[:100],json.dumps(redirects)))
+        return JSONResponse({"client_id":cid,"client_name":str(body.get("client_name","Semanty PC client")),
+          "redirect_uris":redirects,"grant_types":["authorization_code","refresh_token"],"response_types":["code"],
+          "token_endpoint_auth_method":"none"},status_code=201,headers={"Cache-Control":"no-store"})
+    except Exception: return oauth_error("Invalid dynamic client registration request.")
+
+@mcp.custom_route("/oauth/authorize",methods=["GET"])
+async def authorize(request:Request):
+    q=request.query_params; cid=q.get("client_id",""); redirect=q.get("redirect_uri","")
+    state=q.get("state",""); challenge=q.get("code_challenge","")
+    if q.get("response_type")!="code" or q.get("code_challenge_method")!="S256": return oauth_error("Authorization code with PKCE S256 is required.")
+    if not cid or not redirect or not state or not challenge: return oauth_error("Missing OAuth authorization parameters.")
+    with db() as c: row=c.execute("SELECT redirect_uris FROM clients WHERE client_id=?",(cid,)).fetchone()
+    if not row or redirect not in json.loads(row["redirect_uris"]): return oauth_error("Unknown client or redirect URI.")
+    resource=q.get("resource",resource_url())
+    if resource!=resource_url(): return oauth_error("Resource does not match this MCP server.")
+    if not load_config()["owner_pin_hash"]: return HTMLResponse("<h2>Set an owner PIN in the Semanty PC Agent app before connecting.</h2>",status_code=503)
+    rid=secrets.token_urlsafe(24)
+    with db() as c: c.execute("INSERT INTO auth_requests VALUES(?,?,?,?,?,?,?)",(rid,cid,redirect,state,challenge,resource,int(time.time())+600))
+    page=f"""<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><title>Approve Semanty PC access</title>
+    <style>body{{font:16px system-ui;max-width:520px;margin:8vh auto;padding:24px;background:#f5f6f8;color:#18202b}}main{{background:white;padding:28px;border-radius:16px;box-shadow:0 8px 32px #0001}}input,button{{font:inherit;padding:12px;border-radius:9px;width:100%;box-sizing:border-box;margin-top:12px}}button{{background:#1769d2;color:white;border:0;font-weight:600}}</style>
+    <main><h2>Allow ChatGPT to access this Ubuntu PC?</h2><p>Approve only if you started this connection. Access is limited by the switches in the local app.</p>
+    <form method=post action='/oauth/authorize/approve'><input type=hidden name=request_id value='{html.escape(rid)}'>
+    <label>Owner PIN</label><input name=pin type=password autocomplete=off required><button type=submit>Approve connection</button></form></main>"""
+    return HTMLResponse(page,headers={"Cache-Control":"no-store"})
+
+@mcp.custom_route("/oauth/authorize/approve",methods=["POST"])
+async def approve(request:Request):
+    f=form_values(await request.body()); rid,pin=f.get("request_id",""),f.get("pin","")
+    if not pin_matches(pin): return HTMLResponse("<h2>PIN incorrect. Return to the MCP client and retry.</h2>",status_code=403)
+    with db() as c:
+        row=c.execute("SELECT * FROM auth_requests WHERE request_id=?",(rid,)).fetchone()
+        if not row or row["expires"]<int(time.time()): return oauth_error("Authorization request expired.")
+        c.execute("DELETE FROM auth_requests WHERE request_id=?",(rid,))
+        code=secrets.token_urlsafe(32)
+        c.execute("INSERT INTO auth_codes VALUES(?,?,?,?,?,?)",(token_hash(code),row["client_id"],row["redirect_uri"],row["challenge"],row["resource"],int(time.time())+300))
+    log_event("OAuth client approved by local owner PIN.")
+    return RedirectResponse(append_query(row["redirect_uri"],{"code":code,"state":row["state"]}),status_code=302)
+
+@mcp.custom_route("/oauth/token",methods=["POST"])
+async def token_endpoint(request:Request):
+    f=form_values(await request.body()); grant=f.get("grant_type",""); cid=f.get("client_id","")
+    if grant=="authorization_code":
+        code=f.get("code",""); redirect=f.get("redirect_uri",""); verifier=f.get("code_verifier","")
+        if not re.fullmatch(r"[A-Za-z0-9._~-]{43,128}",verifier): return oauth_error("Invalid PKCE verifier.")
+        expected=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+        with db() as c:
+            row=c.execute("SELECT * FROM auth_codes WHERE code_hash=?",(token_hash(code),)).fetchone()
+            if not row or row["expires"]<int(time.time()) or row["client_id"]!=cid or row["redirect_uri"]!=redirect or not secrets.compare_digest(row["challenge"],expected):
+                return oauth_error("Authorization code, client, redirect URI, or PKCE verifier is invalid.")
+            c.execute("DELETE FROM auth_codes WHERE code_hash=?",(token_hash(code),)); resource=row["resource"]
+    elif grant=="refresh_token":
+        refresh=f.get("refresh_token","")
+        with db() as c:
+            row=c.execute("SELECT * FROM tokens WHERE token_hash=? AND kind='refresh'",(token_hash(refresh),)).fetchone()
+            if not row or row["client_id"]!=cid or (row["expires"] and row["expires"]<int(time.time())): return oauth_error("Refresh token is invalid or expired.")
+            resource=row["resource"]; c.execute("DELETE FROM tokens WHERE token_hash=?",(token_hash(refresh),))
+    else: return oauth_error("Unsupported grant_type.")
+    access=secrets.token_urlsafe(36); refresh=secrets.token_urlsafe(48)
+    with db() as c:
+        c.execute("INSERT INTO tokens VALUES(?,?,?,?,?)",(token_hash(access),cid,resource,"access",int(time.time())+3600))
+        c.execute("INSERT INTO tokens VALUES(?,?,?,?,?)",(token_hash(refresh),cid,resource,"refresh",int(time.time())+30*86400))
+    return JSONResponse({"access_token":access,"token_type":"Bearer","expires_in":3600,"refresh_token":refresh,"scope":"mcp"},headers={"Cache-Control":"no-store"})
+
+@mcp.custom_route("/oauth/revoke",methods=["POST"])
+async def revoke(request:Request):
+    f=form_values(await request.body())
+    with db() as c: c.execute("DELETE FROM tokens WHERE token_hash=?",(token_hash(f.get("token","")),))
+    return JSONResponse({},headers={"Cache-Control":"no-store"})
+
+class AuthGate:
+    def __init__(self,app): self.app=app
+    async def __call__(self,scope,receive,send):
+        if scope["type"]=="http" and scope.get("path","").rstrip("/")=="/mcp":
+            h={k.decode().lower():v.decode() for k,v in scope.get("headers",[])}
+            a=h.get("authorization",""); bearer=a[7:] if a.lower().startswith("bearer ") else ""
+            valid=False
+            if bearer:
+                with db() as c: row=c.execute("SELECT resource,expires FROM tokens WHERE token_hash=? AND kind='access'",(token_hash(bearer),)).fetchone()
+                valid=bool(row and row["expires"]>=int(time.time()) and row["resource"]==resource_url())
+            if not valid:
+                body=json.dumps({"error":"unauthorized","error_description":"A valid OAuth access token is required."}).encode()
+                await send({"type":"http.response.start","status":401,"headers":[(b"content-type",b"application/json"),(b"cache-control",b"no-store"),(b"www-authenticate",f'Bearer resource_metadata="{public_base()}/.well-known/oauth-protected-resource/mcp"'.encode())]})
+                await send({"type":"http.response.body","body":body}); return
+        await self.app(scope,receive,send)
+
+def desktop_ready():
+    cfg=load_config()
+    if not cfg["remote_control_enabled"]: raise PermissionError("Remote desktop control is disabled in the local app.")
+    if os.environ.get("XDG_SESSION_TYPE","").lower()=="wayland": raise RuntimeError("This release needs an Xorg desktop session for input and screenshots. Log out and choose Ubuntu on Xorg.")
+    if not os.environ.get("DISPLAY"): raise RuntimeError("No desktop DISPLAY is available. Start the app from your logged-in Ubuntu desktop.")
+
+def home_path(value):
+    root=Path.home().resolve(); p=Path(value)
+    target=(root/p).resolve() if not p.is_absolute() else p.resolve()
+    if target!=root and root not in target.parents: raise PermissionError("File access is limited to your home directory.")
+    return target
+
+@mcp.tool()
+def pc_status()->dict:
+    """Show Ubuntu agent status, desktop session, MCP URL, and local permission switches."""
+    c=load_config()
+    return {"service":APP_NAME,"status":"running","hostname":os.uname().nodename,"platform":sys.platform,
+      "session_type":os.environ.get("XDG_SESSION_TYPE","unknown"),"display_available":bool(os.environ.get("DISPLAY")),
+      "mcp_url":resource_url(),"remote_control_enabled":c["remote_control_enabled"],
+      "terminal_enabled":c["terminal_enabled"],"file_write_enabled":c["file_write_enabled"]}
+
+@mcp.tool()
+def pc_screenshot()->Image:
+    """Capture the Ubuntu desktop. Inspect a fresh screenshot before and after each interaction."""
+    desktop_ready()
+    with mss.mss() as s:
+        if len(s.monitors)<2: raise RuntimeError("No active monitor detected.")
+        shot=s.grab(s.monitors[1]); path=CACHE_DIR/f"screen-{int(time.time()*1000)}.png"
+        mss.tools.to_png(shot.rgb,shot.size,output=str(path))
+    log_event("Desktop screenshot captured."); return Image(path=str(path))
+
+@mcp.tool()
+def pc_click(x:int,y:int,button:str="left",clicks:int=1)->dict:
+    """Click a visible desktop target by coordinates; inspect a screenshot first."""
+    desktop_ready()
+    if button not in {"left","right","middle"} or not 1<=clicks<=2: raise ValueError("Use left/right/middle and one or two clicks.")
+    pyautogui.click(x=int(x),y=int(y),button=button,clicks=int(clicks))
+    log_event(f"Mouse click at {x},{y} ({button}, {clicks})."); return {"ok":True,"x":x,"y":y,"button":button,"clicks":clicks}
+
+@mcp.tool()
+def pc_type_text(text:str)->dict:
+    """Paste text into the focused field. Text content is never stored in the agent log."""
+    desktop_ready()
+    if len(text)>20_000: raise ValueError("Limit is 20,000 characters per action.")
+    pyperclip.copy(text); pyautogui.hotkey("ctrl","v")
+    log_event(f"Text pasted ({len(text)} characters)."); return {"ok":True,"characters":len(text)}
+
+@mcp.tool()
+def pc_press_key(key:str)->dict:
+    """Press one supported key, such as enter, tab, esc, ctrl, or f5."""
+    desktop_ready()
+    allowed={"enter","tab","esc","escape","space","backspace","delete","up","down","left","right","home","end","pageup","pagedown","ctrl","alt","shift","super","win","f1","f2","f3","f4","f5","f6","f7","f8","f9","f10","f11","f12"}
+    if key.lower() not in allowed: raise ValueError("Unsupported key name.")
+    pyautogui.press(key.lower()); log_event(f"Key pressed: {key.lower()}."); return {"ok":True,"key":key.lower()}
+
+@mcp.tool()
+def pc_scroll(amount:int,x:int|None=None,y:int|None=None)->dict:
+    """Scroll at the pointer or at the supplied screen position."""
+    desktop_ready()
+    if not -20<=amount<=20: raise ValueError("amount must be between -20 and 20.")
+    if x is not None and y is not None: pyautogui.moveTo(x,y)
+    pyautogui.scroll(amount); log_event(f"Desktop scrolled by {amount}."); return {"ok":True,"amount":amount}
+
+@mcp.tool()
+def pc_open_app(app:str)->dict:
+    """Launch an installed Ubuntu application by executable name or desktop application ID."""
+    desktop_ready()
+    if not app or len(app)>180 or any(c in app for c in "\n\r;|&$"): raise ValueError("Provide one app executable or desktop ID.")
+    if app.endswith(".desktop"):
+        cmd=shutil.which("gtk-launch")
+        if not cmd: raise RuntimeError("gtk-launch is unavailable.")
+        proc=subprocess.Popen([cmd,app.removesuffix(".desktop")],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    else:
+        exe=shutil.which(app)
+        if not exe: raise FileNotFoundError(f"Application not found: {app}")
+        proc=subprocess.Popen([exe],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
+    log_event(f"Application launched: {app}."); return {"ok":True,"pid":proc.pid,"application":app}
+
+@mcp.tool()
+def pc_run_command(command:str,timeout_seconds:int=20)->dict:
+    """Run a non-root command only when Remote Terminal is enabled in the local app."""
+    if not load_config()["terminal_enabled"]: raise PermissionError("Remote Terminal is disabled in the local app.")
+    if not command.strip() or len(command)>4000: raise ValueError("Command must contain 1–4,000 characters.")
+    if not 1<=timeout_seconds<=120: raise ValueError("timeout_seconds must be between 1 and 120.")
+    blocked=re.compile(r"(^|[;&|]\s*)(sudo|su|pkexec|doas)\b|rm\s+-rf\s+(/|~)|\b(mkfs|shutdown|poweroff|reboot)\b|:\s*\(\s*\)\s*\{",re.I)
+    if blocked.search(command): raise PermissionError("Command contains a blocked privilege or destructive pattern.")
+    result=subprocess.run(["/bin/bash","-lc",command],cwd=str(Path.home()),capture_output=True,text=True,timeout=timeout_seconds,env={**os.environ,"HISTFILE":"/dev/null"})
+    log_event(f"Terminal command finished with exit code {result.returncode}.")
+    return {"returncode":result.returncode,"stdout":result.stdout[-12000:],"stderr":result.stderr[-12000:]}
+
+@mcp.tool()
+def pc_list_files(path:str=".")->list[dict]:
+    """List files and folders inside the Ubuntu user's home directory."""
+    folder=home_path(path)
+    if not folder.is_dir(): raise NotADirectoryError(str(folder))
+    out=[]
+    for p in sorted(folder.iterdir(),key=lambda x:(not x.is_dir(),x.name.lower()))[:300]:
+        try: out.append({"name":p.name,"path":str(p),"type":"directory" if p.is_dir() else "file","size_bytes":p.stat().st_size if p.is_file() else None})
+        except OSError: continue
+    return out
+
+@mcp.tool()
+def pc_read_text_file(path:str)->dict:
+    """Read a UTF-8 text file inside Home, limited to 200 KB."""
+    p=home_path(path)
+    if not p.is_file(): raise FileNotFoundError(str(p))
+    data=p.read_bytes()
+    if len(data)>MAX_TEXT_BYTES: raise ValueError("File exceeds the 200 KB limit.")
+    return {"path":str(p),"content":data.decode("utf-8"),"size_bytes":len(data)}
+
+@mcp.tool()
+def pc_write_text_file(path:str,content:str,overwrite:bool=False)->dict:
+    """Write a UTF-8 text file inside Home only when File Writes is enabled locally."""
+    if not load_config()["file_write_enabled"]: raise PermissionError("Remote File Writes are disabled in the local app.")
+    p=home_path(path)
+    if len(content.encode("utf-8"))>MAX_TEXT_BYTES: raise ValueError("Content is limited to 200 KB.")
+    if p.exists() and not overwrite: raise FileExistsError("File exists; set overwrite=true to replace it.")
+    p.parent.mkdir(parents=True,exist_ok=True); p.write_text(content,encoding="utf-8")
+    log_event(f"Text file written: {p}."); return {"ok":True,"path":str(p),"size_bytes":p.stat().st_size}
+
+def cloudflared_path():
+    if getattr(sys,"frozen",False):
+        p=Path(sys.executable).resolve().parent/"cloudflared"
+        return str(p) if p.is_file() else None
+    return shutil.which("cloudflared")
+
+class DesktopApp:
+    def __init__(self):
+        import tkinter as tk
+        from tkinter import messagebox
+        self.tk=tk; self.messagebox=messagebox; self.root=tk.Tk()
+        self.root.title("Semanty PC Agent"); self.root.geometry("560x560"); self.root.minsize(480,500)
+        self.server_started=False; self.tunnel=None; self.vars={}
+        c=load_config()
+        self._field("Cloudflare Tunnel token","cloudflare_token",c["cloudflare_token"],"•")
+        self._field("Public hostname","public_hostname",c["public_hostname"])
+        self._field("Owner PIN (6+ characters)","owner_pin","")
+        for key,label in [("remote_control_enabled","Enable remote mouse, keyboard and screenshots"),("terminal_enabled","Enable remote terminal (non-root commands)"),("file_write_enabled","Enable remote text-file writes in Home")]:
+            self.vars[key]=tk.BooleanVar(value=c[key]); tk.Checkbutton(self.root,text=label,variable=self.vars[key]).pack(anchor="w",padx=22,pady=2)
+        tk.Label(self.root,text="Keep permissions off until needed. Terminal and file writes have separate switches.",wraplength=510,justify="left").pack(anchor="w",padx=22,pady=8)
+        row=tk.Frame(self.root); row.pack(fill="x",padx=22,pady=12)
+        tk.Button(row,text="Save settings",command=self.save).pack(side="left")
+        tk.Button(row,text="Start MCP + Tunnel",command=self.start).pack(side="left",padx=8)
+        tk.Button(row,text="Stop Tunnel",command=self.stop_tunnel).pack(side="left")
+        self.status=tk.StringVar(value="Stopped")
+        tk.Label(self.root,textvariable=self.status,anchor="w",justify="left",wraplength=510).pack(fill="x",padx=22,pady=8)
+        tk.Label(self.root,text="Cloudflare hostname route must point to http://localhost:8766. Xorg is required for desktop interaction.",wraplength=510,justify="left").pack(fill="x",padx=22,pady=8)
+        self.root.protocol("WM_DELETE_WINDOW",self.close)
+    def _field(self,label,key,value,show=None):
+        tk=self.tk; tk.Label(self.root,text=label,anchor="w").pack(fill="x",padx=22,pady=(10,2))
+        v=tk.StringVar(value=value); tk.Entry(self.root,textvariable=v,show=show or "").pack(fill="x",padx=22); self.vars[key]=v
+    def save(self):
+        c=load_config(); c["cloudflare_token"]=self.vars["cloudflare_token"].get().strip()
+        c["public_hostname"]=self.vars["public_hostname"].get().strip().lower()
+        for k in ("remote_control_enabled","terminal_enabled","file_write_enabled"): c[k]=bool(self.vars[k].get())
+        pin=self.vars["owner_pin"].get()
+        if pin:
+            if len(pin)<6: self.messagebox.showerror("PIN too short","Use at least 6 characters."); return
+            c["owner_pin_salt"],c["owner_pin_hash"]=hash_pin(pin); self.vars["owner_pin"].set("")
+        save_config(c); self.status.set("Settings saved. PIN stored as a salted PBKDF2 hash."); log_event("Local settings saved.")
+    def start(self):
+        self.save(); c=load_config()
+        if not c["owner_pin_hash"]: self.messagebox.showerror("Owner PIN required","Set an owner PIN before starting."); return
+        if not c["cloudflare_token"]: self.messagebox.showerror("Tunnel token required","Paste your Cloudflare Tunnel token."); return
+        if not re.fullmatch(r"[a-z0-9.-]+",c["public_hostname"]): self.messagebox.showerror("Invalid hostname","Enter a hostname such as pc.semanty.tech."); return
+        if not self.server_started:
+            threading.Thread(target=lambda:uvicorn.run(create_app(),host="127.0.0.1",port=PORT,log_level="warning"),daemon=True).start()
+            self.server_started=True; time.sleep(0.7)
+        self.start_tunnel(c["cloudflare_token"])
+        self.status.set(f"Starting MCP: {resource_url()}  |  Local health: http://127.0.0.1:{PORT}/health")
+        log_event("MCP server start requested.")
+    def start_tunnel(self,token):
+        self.stop_tunnel(); binary=cloudflared_path()
+        if not binary: self.messagebox.showerror("cloudflared missing","Cloudflare connector binary is missing."); return
+        self.tunnel=subprocess.Popen([binary,"tunnel","--no-autoupdate","run"],env={**os.environ,"TUNNEL_TOKEN":token},
+          stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,start_new_session=True)
+        threading.Thread(target=self._read_tunnel_logs,daemon=True).start()
+    def _read_tunnel_logs(self):
+        proc=self.tunnel
+        if not proc or not proc.stdout: return
+        for line in proc.stdout:
+            if proc is not self.tunnel: break
+            token=load_config()["cloudflare_token"]; safe=line.replace(token,"[token-redacted]") if token else line
+            log_event("cloudflared: "+safe.strip())
+            self.root.after(0,lambda s=safe.strip()[-180:]:self.status.set("Tunnel: "+s))
+    def stop_tunnel(self):
+        if self.tunnel and self.tunnel.poll() is None:
+            self.tunnel.terminate()
+            try:self.tunnel.wait(timeout=5)
+            except subprocess.TimeoutExpired:self.tunnel.kill()
+        self.tunnel=None; log_event("Cloudflare tunnel stopped.")
+    def close(self):
+        self.stop_tunnel(); self.root.destroy()
+    def run(self): self.root.mainloop()
+
+def create_app(): return AuthGate(mcp.streamable_http_app())
+def main(): DesktopApp().run()
+if __name__=="__main__": main()
