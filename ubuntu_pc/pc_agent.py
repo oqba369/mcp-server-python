@@ -21,7 +21,7 @@ CONFIG_DIR.mkdir(parents=True,exist_ok=True)
 CACHE_DIR.mkdir(parents=True,exist_ok=True)
 pyautogui.PAUSE=0.15
 pyautogui.FAILSAFE=True
-DEFAULT={"public_hostname":"pc.semanty.tech","cloudflare_token":"","owner_pin_salt":"","owner_pin_hash":"","remote_control_enabled":False,"terminal_enabled":False,"file_write_enabled":False,"file_read_enabled":False}
+DEFAULT={"public_hostname":"pc-mcp.semanty.tech","cloudflare_token":"","owner_pin_salt":"","owner_pin_hash":"","remote_control_enabled":False,"terminal_enabled":False,"file_write_enabled":False,"file_read_enabled":False}
 
 def load_config():
     try: return {**DEFAULT,**json.loads(CONFIG_FILE.read_text(encoding="utf-8"))}
@@ -370,7 +370,7 @@ class DesktopApp:
     def save(self):
         c=load_config(); c["cloudflare_token"]=self.vars["cloudflare_token"].get().strip()
         c["public_hostname"]=self.vars["public_hostname"].get().strip().lower()
-        for k in ("remote_control_enabled","terminal_enabled","file_write_enabled"): c[k]=bool(self.vars[k].get())
+        for k in ("remote_control_enabled","terminal_enabled","file_read_enabled","file_write_enabled"): c[k]=bool(self.vars[k].get())
         pin=self.vars["owner_pin"].get()
         if pin:
             if len(pin)<6: self.messagebox.showerror("PIN too short","Use at least 6 characters."); return
@@ -380,7 +380,7 @@ class DesktopApp:
         self.save(); c=load_config()
         if not c["owner_pin_hash"]: self.messagebox.showerror("Owner PIN required","Set an owner PIN before starting."); return
         if not c["cloudflare_token"]: self.messagebox.showerror("Tunnel token required","Paste your Cloudflare Tunnel token."); return
-        if not re.fullmatch(r"[a-z0-9.-]+",c["public_hostname"]): self.messagebox.showerror("Invalid hostname","Enter a hostname such as pc.semanty.tech."); return
+        if not re.fullmatch(r"[a-z0-9.-]+",c["public_hostname"]): self.messagebox.showerror("Invalid hostname","Enter a hostname such as pc-mcp.semanty.tech."); return
         if not self.server_started:
             threading.Thread(target=lambda:uvicorn.run(create_app(),host="127.0.0.1",port=PORT,log_level="warning"),daemon=True).start()
             self.server_started=True; time.sleep(0.7)
