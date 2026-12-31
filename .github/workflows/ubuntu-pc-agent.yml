@@ -23,7 +23,7 @@ jobs:
       - name: Install Python dependencies
         run: python -m pip install -r ubuntu_pc/requirements.txt
       - name: Validate Python source
-        run: python -m py_compile ubuntu_pc/pc_agent.py
+        run: python -m py_compile ubuntu_pc/pc_agent.py ubuntu_pc/wayland_portal.py
       - name: Verify authenticated MCP discovery and tool calls
         run: PYTHONUNBUFFERED=1 XDG_SESSION_TYPE=x11 xvfb-run -a python ubuntu_pc/smoke_mcp.py
       - name: Fetch Cloudflare connector for x86_64 Ubuntu
