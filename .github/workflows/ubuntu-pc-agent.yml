@@ -25,7 +25,7 @@ jobs:
       - name: Validate Python source
         run: python -m py_compile ubuntu_pc/pc_agent.py
       - name: Verify authenticated MCP discovery and tool calls
-        run: python ubuntu_pc/smoke_mcp.py
+        run: xvfb-run -a python ubuntu_pc/smoke_mcp.py
       - name: Fetch Cloudflare connector for x86_64 Ubuntu
         run: |
           curl --fail --location --retry 3 https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 --output ubuntu_pc/cloudflared
