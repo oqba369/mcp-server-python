@@ -1,0 +1,53 @@
+# Semanty PC Agent (Ubuntu)
+
+A separate desktop MCP endpoint for the Ubuntu computer. It does not replace or modify the Samsung phone bridge.
+
+## Features
+- Desktop screenshot capture and visual verification
+- Mouse clicks, keyboard input, scrolling, and application launching
+- Home-directory file listing and text-file reading
+- Optional Home-directory text-file writing
+- Optional non-root terminal commands
+- OAuth 2.1 authorization-code flow with PKCE and an owner-PIN approval page
+- Separate Cloudflare Tunnel connector and local MCP listener on 127.0.0.1:8766
+
+Remote desktop interaction currently targets an Xorg session. Ubuntu Wayland sessions are detected and reported rather than silently pretending input injection worked.
+
+## Install
+Download the latest .deb release asset and install it:
+
+~~~bash
+sudo apt install ./semanty-pc-agent_0.1.x_amd64.deb
+~~~
+
+Launch Semanty PC Agent from the Ubuntu application menu.
+
+## Cloudflare setup
+Use a dedicated tunnel for this computer. Do not reuse the phone tunnel connector: the phone and PC have different local origins, and separate tunnels avoid sending a request to a connector that cannot reach the other device's localhost.
+
+1. In Cloudflare Zero Trust, create a tunnel named ubuntu-pc.
+2. Add a public hostname such as pc.semanty.tech.
+3. Set its service to http://localhost:8766.
+4. Copy the tunnel token and paste it into the app.
+5. Set the public hostname to the exact hostname configured in Cloudflare.
+6. Set an owner PIN of at least six characters, then click Save settings.
+7. Click Start MCP + Tunnel.
+8. Add https://pc.semanty.tech/mcp as a remote MCP connection. The first connection opens an approval page; enter the local owner PIN.
+
+The phone MCP remains at https://mcp.semanty.tech/mcp.
+
+## Local permission switches
+All remote capabilities are disabled by default. Enable only the features needed:
+
+- Remote mouse, keyboard and screenshots: enables screen capture and GUI interaction.
+- Remote terminal: enables non-root shell commands. Privilege-escalation commands and several destructive command patterns are blocked.
+- Remote text-file writes: allows UTF-8 text writes inside the current user's Home directory. Reads and listing are also confined to Home.
+
+The owner PIN is stored as a salted PBKDF2-HMAC-SHA256 hash. OAuth access and refresh tokens are stored as SHA-256 hashes in a private SQLite database. The Cloudflare token and local settings are stored under ~/.config/semanty-pc-agent/ with owner-only permissions.
+
+## Local endpoints
+- Health: http://127.0.0.1:8766/health
+- MCP: https://pc.semanty.tech/mcp
+- Logs: ~/.config/semanty-pc-agent/agent.log
+
+The server binds only to loopback. Cloudflare Tunnel is the only intended remote ingress.
