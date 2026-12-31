@@ -9,6 +9,7 @@ from mcp.server.fastmcp import FastMCP, Image
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
+from wayland_portal import get_wayland_portal
 
 APP_NAME="Semanty PC Agent"
 CONFIG_DIR=Path.home()/".config"/"semanty-pc-agent"
@@ -329,7 +330,14 @@ class AuthGate:
 def desktop_ready():
     cfg=load_config()
     if not cfg["remote_control_enabled"]: raise PermissionError("Remote desktop control is disabled in the local app.")
-    if os.environ.get("XDG_SESSION_TYPE","").lower()=="wayland": raise RuntimeError("This release needs an Xorg desktop session for input and screenshots. Log out and choose Ubuntu on Xorg.")
+    session_type=os.environ.get("XDG_SESSION_TYPE","").lower()
+    if session_type=="wayland":
+        try:
+            get_wayland_portal().ensure_session()
+        except Exception as exc:
+            logger.exception("Wayland portal desktop access is unavailable")
+            raise RuntimeError(f"Wayland desktop access failed or was not approved: {exc}") from exc
+        return
     if not os.environ.get("DISPLAY"): raise RuntimeError("No desktop DISPLAY is available. Start the app from your logged-in Ubuntu desktop.")
 
 def home_path(value):
@@ -371,10 +379,14 @@ def pc_status()->dict:
 def pc_screenshot()->Image:
     """Capture the Ubuntu desktop. Inspect a fresh screenshot before and after each interaction."""
     desktop_ready()
-    with mss.mss() as s:
-        if len(s.monitors)<2: raise RuntimeError("No active monitor detected.")
-        shot=s.grab(s.monitors[1]); path=CACHE_DIR/f"screen-{int(time.time()*1000)}.png"
-        mss.tools.to_png(shot.rgb,shot.size,output=str(path))
+    path=CACHE_DIR/f"screen-{int(time.time()*1000)}.png"
+    if os.environ.get("XDG_SESSION_TYPE","").lower()=="wayland":
+        get_wayland_portal().screenshot(str(path))
+    else:
+        with mss.mss() as s:
+            if len(s.monitors)<2: raise RuntimeError("No active monitor detected.")
+            shot=s.grab(s.monitors[1])
+            mss.tools.to_png(shot.rgb,shot.size,output=str(path))
     log_event("Desktop screenshot captured."); return Image(path=str(path))
 
 @mcp.tool()
@@ -383,7 +395,10 @@ def pc_click(x:int,y:int,button:str="left",clicks:int=1)->dict:
     """Click a visible desktop target by coordinates; inspect a screenshot first."""
     desktop_ready()
     if button not in {"left","right","middle"} or not 1<=clicks<=2: raise ValueError("Use left/right/middle and one or two clicks.")
-    pyautogui.click(x=int(x),y=int(y),button=button,clicks=int(clicks))
+    if os.environ.get("XDG_SESSION_TYPE","").lower()=="wayland":
+        get_wayland_portal().click(int(x),int(y),button,int(clicks))
+    else:
+        pyautogui.click(x=int(x),y=int(y),button=button,clicks=int(clicks))
     log_event(f"Mouse click at {x},{y} ({button}, {clicks})."); return {"ok":True,"x":x,"y":y,"button":button,"clicks":clicks}
 
 @mcp.tool()
@@ -392,7 +407,11 @@ def pc_type_text(text:str)->dict:
     """Paste text into the focused field. Text content is never stored in the agent log."""
     desktop_ready()
     if len(text)>20_000: raise ValueError("Limit is 20,000 characters per action.")
-    pyperclip.copy(text); pyautogui.hotkey("ctrl","v")
+    pyperclip.copy(text)
+    if os.environ.get("XDG_SESSION_TYPE","").lower()=="wayland":
+        get_wayland_portal().hotkey(["ctrl","v"])
+    else:
+        pyautogui.hotkey("ctrl","v")
     log_event(f"Text pasted ({len(text)} characters)."); return {"ok":True,"characters":len(text)}
 
 @mcp.tool()
@@ -402,7 +421,11 @@ def pc_press_key(key:str)->dict:
     desktop_ready()
     allowed={"enter","tab","esc","escape","space","backspace","delete","up","down","left","right","home","end","pageup","pagedown","ctrl","alt","shift","super","win","f1","f2","f3","f4","f5","f6","f7","f8","f9","f10","f11","f12"}
     if key.lower() not in allowed: raise ValueError("Unsupported key name.")
-    pyautogui.press(key.lower()); log_event(f"Key pressed: {key.lower()}."); return {"ok":True,"key":key.lower()}
+    if os.environ.get("XDG_SESSION_TYPE","").lower()=="wayland":
+        get_wayland_portal().press_key(key.lower())
+    else:
+        pyautogui.press(key.lower())
+    log_event(f"Key pressed: {key.lower()}."); return {"ok":True,"key":key.lower()}
 
 
 @mcp.tool()
@@ -412,7 +435,11 @@ def pc_hotkey(keys:list[str])->dict:
     desktop_ready()
     allowed={"ctrl","alt","shift","super","win","enter","tab","esc","space","backspace","delete","up","down","left","right","home","end","pageup","pagedown","a","c","v","x","z","y","s","l","t","w","f","r","d"}
     if not 2<=len(keys)<=4 or any(k.lower() not in allowed for k in keys): raise ValueError("Use two to four supported shortcut keys.")
-    pyautogui.hotkey(*[k.lower() for k in keys]); log_event("Keyboard shortcut sent: "+ "+".join(keys)+".")
+    if os.environ.get("XDG_SESSION_TYPE","").lower()=="wayland":
+        get_wayland_portal().hotkey([k.lower() for k in keys])
+    else:
+        pyautogui.hotkey(*[k.lower() for k in keys])
+    log_event("Keyboard shortcut sent: "+ "+".join(keys)+".")
     return {"ok":True,"keys":keys}
 
 @mcp.tool()
@@ -422,8 +449,12 @@ def pc_scroll(amount:int,x:int|None=None,y:int|None=None)->dict:
     desktop_ready()
     if not -20<=amount<=20: raise ValueError("amount must be between -20 and 20.")
     if (x is None) != (y is None): raise ValueError("Provide both x and y, or neither.")
-    if x is not None and y is not None: pyautogui.moveTo(x,y)
-    pyautogui.scroll(amount); log_event(f"Desktop scrolled by {amount}."); return {"ok":True,"amount":amount}
+    if os.environ.get("XDG_SESSION_TYPE","").lower()=="wayland":
+        get_wayland_portal().scroll(int(amount),x,y)
+    else:
+        if x is not None and y is not None: pyautogui.moveTo(x,y)
+        pyautogui.scroll(amount)
+    log_event(f"Desktop scrolled by {amount}."); return {"ok":True,"amount":amount}
 
 @mcp.tool()
 @logged_tool
