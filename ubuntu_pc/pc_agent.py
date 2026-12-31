@@ -654,46 +654,84 @@ class DesktopApp:
         import tkinter as tk
         from tkinter import messagebox
         self.tk=tk; self.messagebox=messagebox; self.root=tk.Tk()
-        self.root.title("Semanty PC Agent"); self.root.geometry("700x780"); self.root.minsize(560,620)
+        self.root.title("Semanty PC Agent")
+        self.root.geometry("760x700")
+        self.root.minsize(620,560)
+        self.root.resizable(True,True)
         self.server_started=False; self.tunnel=None; self.vars={}
         self._tunnel_generation=0; self._tunnel_connections=0
         self.root.report_callback_exception = self._report_callback_exception
         c=load_config()
-        self._field("Cloudflare Tunnel token","cloudflare_token",c["cloudflare_token"],"•")
-        self._field("Public hostname","public_hostname",c["public_hostname"])
-        self._field("Owner PIN (6+ characters)","owner_pin","","•")
-        tk.Label(self.root,text="Admin password (saved securely in GNOME Keyring)").pack(anchor="w",padx=22,pady=(10,2))
+
+        # Compact two-column settings layout keeps the live log visible on
+        # normal laptop displays without requiring a tall window.
+        settings=tk.Frame(self.root)
+        settings.pack(fill="x",padx=12,pady=(8,2))
+        settings.grid_columnconfigure(0,weight=1)
+        settings.grid_columnconfigure(1,weight=1)
+        self._field("Cloudflare Tunnel token","cloudflare_token",c["cloudflare_token"],"•",settings,0,0)
+        self._field("Public hostname","public_hostname",c["public_hostname"],None,settings,0,1)
+        self._field("Owner PIN (6+ characters)","owner_pin","", "•",settings,1,0)
+
+        admin_cell=tk.Frame(settings)
+        admin_cell.grid(row=1,column=1,sticky="ew",padx=5,pady=2)
+        admin_cell.grid_columnconfigure(0,weight=1)
+        tk.Label(admin_cell,text="Admin password (GNOME Keyring)",anchor="w").grid(row=0,column=0,columnspan=2,sticky="w")
         self.admin_password_var=tk.StringVar(value="")
-        password_row=tk.Frame(self.root); password_row.pack(fill="x",padx=22)
-        tk.Entry(password_row,textvariable=self.admin_password_var,show="•").pack(side="left",fill="x",expand=True)
-        tk.Button(password_row,text="Forget saved password",command=self.forget_admin_password).pack(side="left",padx=(8,0))
+        tk.Entry(admin_cell,textvariable=self.admin_password_var,show="•").grid(row=1,column=0,sticky="ew")
+        tk.Button(admin_cell,text="Forget",command=self.forget_admin_password).grid(row=1,column=1,padx=(5,0))
+        
         self.admin_password_status=tk.StringVar(value="Checking desktop keyring…")
-        tk.Label(self.root,textvariable=self.admin_password_status,anchor="w",justify="left").pack(fill="x",padx=22,pady=(3,5))
-        for key,label in [("remote_control_enabled","Enable remote mouse, keyboard and screenshots"),("terminal_enabled","Enable remote terminal (non-root commands)"),("admin_terminal_enabled","Enable remote admin commands (saved keyring credential; no per-command prompt)"),("file_read_enabled","Enable remote Home-folder listing and reads"),("file_write_enabled","Enable remote text-file writes in Home")]:
-            self.vars[key]=tk.BooleanVar(value=c[key]); tk.Checkbutton(self.root,text=label,variable=self.vars[key]).pack(anchor="w",padx=22,pady=2)
-        tk.Label(self.root,text="Remote admin mode gives connected, authorized MCP clients root-command access. The saved password is kept in GNOME Keyring, not in the app settings file. Turn the admin switch off to revoke remote admin access.",wraplength=640,justify="left").pack(anchor="w",padx=22,pady=8)
-        row=tk.Frame(self.root); row.pack(fill="x",padx=22,pady=12)
+        tk.Label(settings,textvariable=self.admin_password_status,anchor="w",fg="#555").grid(row=2,column=1,sticky="w",padx=7,pady=(0,2))
+
+        permissions=tk.Frame(self.root)
+        permissions.pack(fill="x",padx=16,pady=(2,0))
+        permission_items=[
+            ("remote_control_enabled","Remote mouse, keyboard and screenshots"),
+            ("terminal_enabled","Remote terminal (non-root)"),
+            ("admin_terminal_enabled","Remote admin commands"),
+            ("file_read_enabled","Read/list Home files"),
+            ("file_write_enabled","Write text files in Home"),
+        ]
+        for index,(key,label) in enumerate(permission_items):
+            self.vars[key]=tk.BooleanVar(value=c[key])
+            tk.Checkbutton(
+                permissions,text=label,variable=self.vars[key],anchor="w",
+                padx=2,pady=0
+            ).grid(row=index//2,column=index%2,sticky="w",padx=(0,12),pady=0)
+
+        tk.Label(
+            self.root,
+            text="Admin access lets authorized MCP clients run root commands. The saved password stays in GNOME Keyring; turn this switch off to revoke access.",
+            wraplength=710,justify="left",fg="#555",font=("TkDefaultFont",8)
+        ).pack(anchor="w",padx=18,pady=(2,4))
+
+        row=tk.Frame(self.root); row.pack(fill="x",padx=16,pady=(2,4))
         tk.Button(row,text="Save settings",command=self.save).pack(side="left")
-        tk.Button(row,text="Start MCP + Tunnel",command=self.start).pack(side="left",padx=8)
+        tk.Button(row,text="Start MCP + Tunnel",command=self.start).pack(side="left",padx=6)
         tk.Button(row,text="Stop Tunnel",command=self.stop_tunnel).pack(side="left")
         self.status=tk.StringVar(value="Stopped")
-        tk.Label(self.root,textvariable=self.status,anchor="w",justify="left",wraplength=640).pack(fill="x",padx=22,pady=5)
-        self.tunnel_indicator=tk.Label(self.root,text="●  Cloudflare Tunnel: DOWN",anchor="w",justify="left",fg="#b42318",font=("TkDefaultFont",10,"bold"))
-        self.tunnel_indicator.pack(fill="x",padx=22,pady=(0,8))
+        tk.Label(self.root,textvariable=self.status,anchor="w",justify="left",wraplength=710,font=("TkDefaultFont",8)).pack(fill="x",padx=18,pady=(1,2))
+        self.tunnel_indicator=tk.Label(self.root,text="●  Cloudflare Tunnel: DOWN",anchor="w",justify="left",fg="#b42318",font=("TkDefaultFont",9,"bold"))
+        self.tunnel_indicator.pack(fill="x",padx=18,pady=(0,2))
 
         log_frame=tk.LabelFrame(self.root,text="Live activity and error log")
-        log_frame.pack(fill="both",expand=True,padx=18,pady=8)
-        log_toolbar=tk.Frame(log_frame); log_toolbar.pack(fill="x",padx=6,pady=5)
+        log_frame.pack(fill="both",expand=True,padx=12,pady=(3,5))
+        log_toolbar=tk.Frame(log_frame); log_toolbar.pack(fill="x",padx=5,pady=3)
         tk.Button(log_toolbar,text="Copy all logs",command=self.copy_logs).pack(side="left")
         tk.Label(log_toolbar,text="Auto-follow enabled").pack(side="right")
-        log_body=tk.Frame(log_frame); log_body.pack(fill="both",expand=True,padx=6,pady=(0,6))
-        self.log_text=tk.Text(log_body,wrap="word",height=16,state="disabled",font=("TkFixedFont",9))
+        log_body=tk.Frame(log_frame); log_body.pack(fill="both",expand=True,padx=5,pady=(0,5))
+        self.log_text=tk.Text(log_body,wrap="word",height=10,state="disabled",font=("TkFixedFont",8))
         log_scroll=tk.Scrollbar(log_body,orient="vertical",command=self.log_text.yview)
         self.log_text.configure(yscrollcommand=log_scroll.set)
         log_scroll.pack(side="right",fill="y")
         self.log_text.pack(side="left",fill="both",expand=True)
 
-        tk.Label(self.root,text="Cloudflare hostname route must point to http://127.0.0.1:8766. For desktop control on Ubuntu 26.04, choose Xfce Session at login (Xorg).",wraplength=640,justify="left").pack(fill="x",padx=22,pady=8)
+        tk.Label(
+            self.root,
+            text="Cloudflare hostname route: http://127.0.0.1:8766  •  GNOME Wayland and Xorg supported",
+            wraplength=710,justify="left",fg="#555",font=("TkDefaultFont",8)
+        ).pack(fill="x",padx=16,pady=(0,5))
         self.root.protocol("WM_DELETE_WINDOW",self.close)
         log_event("Desktop control panel opened.")
         self.root.after(100,self._drain_logs)
@@ -747,9 +785,15 @@ class DesktopApp:
         except Exception:
             logger.exception("Failed to copy logs to clipboard")
             self.status.set("Could not copy logs; see the error details in the log panel.")
-    def _field(self,label,key,value,show=None):
-        tk=self.tk; tk.Label(self.root,text=label,anchor="w").pack(fill="x",padx=22,pady=(10,2))
-        v=tk.StringVar(value=value); tk.Entry(self.root,textvariable=v,show=show or "").pack(fill="x",padx=22); self.vars[key]=v
+    def _field(self,label,key,value,show=None,parent=None,row=0,column=0):
+        tk=self.tk
+        cell=tk.Frame(parent or self.root)
+        cell.grid(row=row,column=column,sticky="ew",padx=5,pady=2)
+        cell.grid_columnconfigure(0,weight=1)
+        tk.Label(cell,text=label,anchor="w").grid(row=0,column=0,sticky="w")
+        v=tk.StringVar(value=value)
+        tk.Entry(cell,textvariable=v,show=show or "").grid(row=1,column=0,sticky="ew")
+        self.vars[key]=v
     def _refresh_admin_password_status(self):
         if not shutil.which("secret-tool"):
             self.admin_password_status.set("System keyring tools are unavailable.")
