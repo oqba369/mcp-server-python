@@ -10,6 +10,7 @@ mkdir -p "$DIST" "$PKG/DEBIAN" "$PKG/opt/semanty-pc-agent" "$PKG/usr/bin" "$PKG/
 xvfb-run -a python -m PyInstaller --noconfirm --clean --onefile --name semanty-pc-agent \
   --distpath "$DIST/bin" --workpath "$ROOT/build/pyinstaller" --specpath "$ROOT/build" \
   --collect-all mss --collect-all pyautogui --collect-all pyperclip --collect-all uvicorn \
+  --collect-all dbus_next \
   --hidden-import=tkinter --hidden-import=tkinter.ttk --hidden-import=Xlib.display \
   --hidden-import=pyautogui._pyautogui_x11 "$HERE/pc_agent.py"
 test -x "$DIST/bin/semanty-pc-agent"
