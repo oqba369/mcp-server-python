@@ -19,13 +19,13 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y dpkg-dev patchelf xvfb xclip xsel libx11-6 libxtst6 libxext6 libxinerama1 libxrandr2 libxfixes3 libxcb1 libxkbcommon0 libglib2.0-0 libfontconfig1 libfreetype6 libxrender1 libsm6 libice6
+          sudo apt-get install -y dpkg-dev patchelf xvfb xclip xsel x11-apps libx11-6 libxtst6 libxext6 libxinerama1 libxrandr2 libxfixes3 libxcb1 libxkbcommon0 libglib2.0-0 libfontconfig1 libfreetype6 libxrender1 libsm6 libice6
       - name: Install Python dependencies
         run: python -m pip install -r ubuntu_pc/requirements.txt
       - name: Validate Python source
         run: python -m py_compile ubuntu_pc/pc_agent.py
       - name: Verify authenticated MCP discovery and tool calls
-        run: xvfb-run -a python ubuntu_pc/smoke_mcp.py
+        run: XDG_SESSION_TYPE=x11 xvfb-run -a python ubuntu_pc/smoke_mcp.py
       - name: Fetch Cloudflare connector for x86_64 Ubuntu
         run: |
           curl --fail --location --retry 3 https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 --output ubuntu_pc/cloudflared

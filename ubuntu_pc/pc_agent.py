@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Semanty Ubuntu Desktop Agent: protected local desktop controls exposed through MCP."""
 from __future__ import annotations
-import base64, functools, hashlib, html, json, logging, logging.handlers, os, queue, re, secrets, shutil, sqlite3, subprocess, sys, threading, time, traceback
+import base64, functools, hashlib, html, json, logging, logging.handlers, os, queue, re, secrets, shlex, shutil, sqlite3, subprocess, sys, threading, time, traceback
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import mss, mss.tools, pyautogui, pyperclip, uvicorn
@@ -27,6 +27,7 @@ os.chmod(CACHE_DIR, 0o700)
 # Request bodies, PINs, tokens, typed text and terminal command contents are
 # intentionally excluded from diagnostic messages.
 LOG_QUEUE = queue.Queue(maxsize=10000)
+ADMIN_APPROVAL_QUEUE = queue.Queue(maxsize=20)
 class _UiQueueHandler(logging.Handler):
     def emit(self, record):
         try:
@@ -68,7 +69,7 @@ sys.excepthook = _uncaught_exception
 threading.excepthook = _uncaught_thread_exception
 pyautogui.PAUSE=0.15
 pyautogui.FAILSAFE=True
-DEFAULT={"public_hostname":"pc-mcp.semanty.tech","cloudflare_token":"","owner_pin_salt":"","owner_pin_hash":"","remote_control_enabled":False,"terminal_enabled":False,"file_write_enabled":False,"file_read_enabled":False}
+DEFAULT={"public_hostname":"pc-mcp.semanty.tech","cloudflare_token":"","owner_pin_salt":"","owner_pin_hash":"","remote_control_enabled":False,"terminal_enabled":False,"admin_terminal_enabled":False,"file_write_enabled":False,"file_read_enabled":False}
 
 def load_config():
     try: return {**DEFAULT,**json.loads(CONFIG_FILE.read_text(encoding="utf-8"))}
@@ -204,7 +205,7 @@ async def health(request:Request):
     c=load_config()
     return JSONResponse({"status":"ok","service":"semanty-ubuntu-desktop","mcp_endpoint":resource_url(),
       "remote_control_enabled":c["remote_control_enabled"],"terminal_enabled":c["terminal_enabled"],
-      "file_write_enabled":c["file_write_enabled"],"file_read_enabled":c["file_read_enabled"],"session_type":os.environ.get("XDG_SESSION_TYPE","unknown")})
+      "file_write_enabled":c["file_write_enabled"],"file_read_enabled":c["file_read_enabled"],"admin_terminal_enabled":c["admin_terminal_enabled"],"pkexec_available":bool(shutil.which("pkexec")),"session_type":os.environ.get("XDG_SESSION_TYPE","unknown")})
 
 @mcp.custom_route("/.well-known/oauth-protected-resource",methods=["GET"])
 async def protected_resource_root(request:Request):
@@ -338,6 +339,38 @@ def home_path(value):
     if target!=root and root not in target.parents: raise PermissionError("File access is limited to your home directory.")
     return target
 
+
+def external_command_env(extra=None, frozen=None):
+    """Restore the host library path for child programs launched by PyInstaller."""
+    env=dict(os.environ)
+    if frozen is None:
+        frozen=bool(getattr(sys,"frozen",False))
+    if frozen:
+        original=env.get("LD_LIBRARY_PATH_ORIG")
+        if original:
+            env["LD_LIBRARY_PATH"]=original
+        else:
+            env.pop("LD_LIBRARY_PATH",None)
+        env.pop("LD_LIBRARY_PATH_ORIG",None)
+    if extra:
+        env.update(extra)
+    return env
+
+
+def request_local_admin_approval(command, wait_seconds=90):
+    """Wait for a local GUI review of the exact command before asking Polkit."""
+    event=threading.Event()
+    decision={"approved":False}
+    request={"command":command,"event":event,"decision":decision,"expires_at":time.monotonic()+wait_seconds}
+    try:
+        ADMIN_APPROVAL_QUEUE.put(request,timeout=2)
+    except queue.Full:
+        raise RuntimeError("The local admin-approval queue is busy. Try again shortly.")
+    if not event.wait(wait_seconds+3):
+        raise TimeoutError("No local approval was received. The admin command was not run.")
+    if not decision.get("approved"):
+        raise PermissionError("The local desktop owner denied or dismissed the admin command.")
+
 @mcp.tool()
 @logged_tool
 def pc_status()->dict:
@@ -346,7 +379,7 @@ def pc_status()->dict:
     return {"service":APP_NAME,"status":"running","hostname":os.uname().nodename,"platform":sys.platform,
       "session_type":os.environ.get("XDG_SESSION_TYPE","unknown"),"display_available":bool(os.environ.get("DISPLAY")),
       "mcp_url":resource_url(),"remote_control_enabled":c["remote_control_enabled"],
-      "terminal_enabled":c["terminal_enabled"],"file_write_enabled":c["file_write_enabled"]}
+      "terminal_enabled":c["terminal_enabled"],"admin_terminal_enabled":c["admin_terminal_enabled"],"pkexec_available":bool(shutil.which("pkexec")),"file_read_enabled":c["file_read_enabled"],"file_write_enabled":c["file_write_enabled"]}
 
 @mcp.tool()
 @logged_tool
@@ -416,25 +449,85 @@ def pc_open_app(app:str)->dict:
     if app.endswith(".desktop"):
         cmd=shutil.which("gtk-launch")
         if not cmd: raise RuntimeError("gtk-launch is unavailable.")
-        proc=subprocess.Popen([cmd,app.removesuffix(".desktop")],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        proc=subprocess.Popen([cmd,app.removesuffix(".desktop")],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,env=external_command_env())
     else:
         exe=shutil.which(app)
         if not exe: raise FileNotFoundError(f"Application not found: {app}")
-        proc=subprocess.Popen([exe],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
+        proc=subprocess.Popen([exe],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True,env=external_command_env())
     log_event(f"Application launched: {app}."); return {"ok":True,"pid":proc.pid,"application":app}
+
+def _run_admin_command(command:str,timeout_seconds:int=60)->dict:
+    cfg=load_config()
+    if not cfg["admin_terminal_enabled"]:
+        raise PermissionError("Remote admin commands are disabled in the local app.")
+    if not command.strip() or len(command)>4000:
+        raise ValueError("Admin command must contain 1–4,000 characters.")
+    if not 1<=timeout_seconds<=300:
+        raise ValueError("timeout_seconds must be between 1 and 300.")
+    pkexec=shutil.which("pkexec")
+    if not pkexec:
+        raise RuntimeError("pkexec is not installed. Install the system Polkit package first.")
+    # The desktop owner sees the exact command and must approve it locally.
+    # Polkit then displays the operating-system authentication prompt.
+    request_local_admin_approval(command)
+    try:
+        result=subprocess.run(
+            [pkexec,"/bin/bash","-lc",command],
+            cwd=str(Path.home()),capture_output=True,text=True,timeout=timeout_seconds,
+            env=external_command_env({"HISTFILE":"/dev/null"})
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise TimeoutError(f"Admin command exceeded {timeout_seconds} seconds.") from exc
+    log_event(f"Admin command finished with exit code {result.returncode}.")
+    return {"returncode":result.returncode,"stdout":result.stdout[-12000:],"stderr":result.stderr[-12000:]}
+
+
+def _admin_command_from_shell(command):
+    """Recognize explicit sudo COMMAND and su -c COMMAND forms."""
+    stripped=command.strip()
+    match=re.match(r"^sudo\s+(?:--\s+)?(.+)$",stripped,re.S)
+    if match:
+        return match.group(1).strip()
+    if re.match(r"^su(?:\s|$)",stripped):
+        try:
+            parts=shlex.split(stripped)
+        except ValueError as exc:
+            raise ValueError("Could not parse the su command. Use su -c 'command'.") from exc
+        if len(parts)>=3 and parts[0]=="su" and parts[1] in {"-c","--command"}:
+            return " ".join(parts[2:])
+        raise ValueError("Interactive su shells are not supported. Use su -c 'command' or pc_run_admin_command.")
+    return None
+
 
 @mcp.tool()
 @logged_tool
 def pc_run_command(command:str,timeout_seconds:int=20)->dict:
-    """Run a non-root command only when Remote Terminal is enabled in the local app."""
-    if not load_config()["terminal_enabled"]: raise PermissionError("Remote Terminal is disabled in the local app.")
-    if not command.strip() or len(command)>4000: raise ValueError("Command must contain 1–4,000 characters.")
-    if not 1<=timeout_seconds<=120: raise ValueError("timeout_seconds must be between 1 and 120.")
+    """Run a normal user command; explicit sudo/su -c requests use the separately gated admin flow."""
+    if not command.strip() or len(command)>4000:
+        raise ValueError("Command must contain 1–4,000 characters.")
+    if not 1<=timeout_seconds<=300:
+        raise ValueError("timeout_seconds must be between 1 and 300.")
+    admin_command=_admin_command_from_shell(command)
+    if admin_command is not None:
+        return _run_admin_command(admin_command,timeout_seconds)
+    if not load_config()["terminal_enabled"]:
+        raise PermissionError("Remote Terminal is disabled in the local app.")
     blocked=re.compile(r"(^|[;&|]\s*)(sudo|su|pkexec|doas)\b|rm\s+-rf\s+(/|~)|\b(mkfs|shutdown|poweroff|reboot)\b|:\s*\(\s*\)\s*\{",re.I)
-    if blocked.search(command): raise PermissionError("Command contains a blocked privilege or destructive pattern.")
-    result=subprocess.run(["/bin/bash","-lc",command],cwd=str(Path.home()),capture_output=True,text=True,timeout=timeout_seconds,env={**os.environ,"HISTFILE":"/dev/null"})
+    if blocked.search(command):
+        raise PermissionError("Command contains a blocked privilege or destructive pattern.")
+    result=subprocess.run(
+        ["/bin/bash","-lc",command],cwd=str(Path.home()),capture_output=True,text=True,
+        timeout=timeout_seconds,env=external_command_env({"HISTFILE":"/dev/null"})
+    )
     log_event(f"Terminal command finished with exit code {result.returncode}.")
     return {"returncode":result.returncode,"stdout":result.stdout[-12000:],"stderr":result.stderr[-12000:]}
+
+
+@mcp.tool()
+@logged_tool
+def pc_run_admin_command(command:str,timeout_seconds:int=60)->dict:
+    """Run an admin/root command after local command review and a system Polkit authentication prompt."""
+    return _run_admin_command(command,timeout_seconds)
 
 @mcp.tool()
 @logged_tool
@@ -458,7 +551,7 @@ def pc_read_text_file(path:str)->dict:
     if not p.is_file(): raise FileNotFoundError(str(p))
     data=p.read_bytes()
     if len(data)>MAX_TEXT_BYTES: raise ValueError("File exceeds the 200 KB limit.")
-    return {"path":str(p),"content":data.decode("utf-8"),"size_bytes":len(data)}
+    return {"path":str(p),"text":data.decode("utf-8"),"size_bytes":len(data)}
 
 @mcp.tool()
 @logged_tool
@@ -489,7 +582,7 @@ class DesktopApp:
         self._field("Cloudflare Tunnel token","cloudflare_token",c["cloudflare_token"],"•")
         self._field("Public hostname","public_hostname",c["public_hostname"])
         self._field("Owner PIN (6+ characters)","owner_pin","","•")
-        for key,label in [("remote_control_enabled","Enable remote mouse, keyboard and screenshots"),("terminal_enabled","Enable remote terminal (non-root commands)"),("file_read_enabled","Enable remote Home-folder listing and reads"),("file_write_enabled","Enable remote text-file writes in Home")]:
+        for key,label in [("remote_control_enabled","Enable remote mouse, keyboard and screenshots"),("terminal_enabled","Enable remote terminal (non-root commands)"),("admin_terminal_enabled","Enable remote admin commands (local review + system authentication)"),("file_read_enabled","Enable remote Home-folder listing and reads"),("file_write_enabled","Enable remote text-file writes in Home")]:
             self.vars[key]=tk.BooleanVar(value=c[key]); tk.Checkbutton(self.root,text=label,variable=self.vars[key]).pack(anchor="w",padx=22,pady=2)
         tk.Label(self.root,text="Keep permissions off until needed. Desktop, terminal, file reads and writes are controlled separately.",wraplength=510,justify="left").pack(anchor="w",padx=22,pady=8)
         row=tk.Frame(self.root); row.pack(fill="x",padx=22,pady=12)
@@ -515,12 +608,66 @@ class DesktopApp:
         self.root.protocol("WM_DELETE_WINDOW",self.close)
         log_event("Desktop control panel opened.")
         self.root.after(100,self._drain_logs)
+        self.root.after(120,self._drain_admin_approvals)
     def _report_callback_exception(self, exc, value, tb):
         logger.error("Tkinter callback exception", exc_info=(exc, value, tb))
         try:
             self.status.set("A GUI operation failed; see the live log for details.")
         except Exception:
             pass
+    def _drain_admin_approvals(self):
+        try:
+            request=ADMIN_APPROVAL_QUEUE.get_nowait()
+        except queue.Empty:
+            request=None
+        if request is not None:
+            if time.monotonic() >= request["expires_at"]:
+                request["decision"]["approved"]=False
+                request["event"].set()
+            else:
+                self._show_admin_approval(request)
+        try:
+            self.root.after(120,self._drain_admin_approvals)
+        except self.tk.TclError:
+            pass
+    def _show_admin_approval(self, request):
+        win=self.tk.Toplevel(self.root)
+        win.title("Review administrator command")
+        win.geometry("680x430")
+        win.minsize(520,320)
+        win.transient(self.root)
+        win.grab_set()
+        self.tk.Label(
+            win,
+            text="A remote request wants to run this command as administrator. Review the exact command. Approving opens your system authentication prompt.",
+            wraplength=630,justify="left"
+        ).pack(fill="x",padx=14,pady=12)
+        body=self.tk.Frame(win)
+        body.pack(fill="both",expand=True,padx=14,pady=(0,10))
+        text_widget=self.tk.Text(body,wrap="word",height=12)
+        scroll=self.tk.Scrollbar(body,orient="vertical",command=text_widget.yview)
+        text_widget.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right",fill="y")
+        text_widget.pack(side="left",fill="both",expand=True)
+        text_widget.insert("1.0",request["command"])
+        text_widget.configure(state="disabled")
+        buttons=self.tk.Frame(win)
+        buttons.pack(fill="x",padx=14,pady=(0,14))
+        def finish(approved):
+            if request["event"].is_set():
+                return
+            request["decision"]["approved"]=bool(approved)
+            request["event"].set()
+            try:
+                win.grab_release()
+                win.destroy()
+            except self.tk.TclError:
+                pass
+        self.tk.Button(buttons,text="Cancel",command=lambda:finish(False)).pack(side="right")
+        self.tk.Button(buttons,text="Approve & authenticate",command=lambda:finish(True)).pack(side="right",padx=8)
+        win.protocol("WM_DELETE_WINDOW",lambda:finish(False))
+        win.after(90000,lambda:finish(False) if win.winfo_exists() else None)
+        logger.info("Local administrator command review displayed.")
     def _drain_logs(self):
         lines=[]
         while True:
@@ -570,7 +717,7 @@ class DesktopApp:
     def save(self):
         c=load_config(); c["cloudflare_token"]=self.vars["cloudflare_token"].get().strip()
         c["public_hostname"]=self.vars["public_hostname"].get().strip().lower()
-        for k in ("remote_control_enabled","terminal_enabled","file_read_enabled","file_write_enabled"): c[k]=bool(self.vars[k].get())
+        for k in ("remote_control_enabled","terminal_enabled","admin_terminal_enabled","file_read_enabled","file_write_enabled"): c[k]=bool(self.vars[k].get())
         pin=self.vars["owner_pin"].get()
         if pin:
             if len(pin)<6: self.messagebox.showerror("PIN too short","Use at least 6 characters."); return
@@ -594,7 +741,7 @@ class DesktopApp:
     def start_tunnel(self,token):
         self.stop_tunnel(); binary=cloudflared_path()
         if not binary: self.messagebox.showerror("cloudflared missing","Cloudflare connector binary is missing."); return
-        self.tunnel=subprocess.Popen([binary,"tunnel","--no-autoupdate","run"],env={**os.environ,"TUNNEL_TOKEN":token},
+        self.tunnel=subprocess.Popen([binary,"tunnel","--no-autoupdate","run"],env=external_command_env({"TUNNEL_TOKEN":token}),
           stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,start_new_session=True)
         threading.Thread(target=self._read_tunnel_logs,daemon=True).start()
     def _read_tunnel_logs(self):

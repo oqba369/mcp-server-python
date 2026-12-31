@@ -8,12 +8,14 @@ A separate desktop MCP endpoint for the Ubuntu computer. It does not replace or 
 - Home-directory file listing and text-file reading
 - Optional Home-directory text-file writing
 - Optional non-root terminal commands
+- Optional admin/root commands through Polkit, with a local preview/approval dialog and a separate OS authentication prompt
 - OAuth 2.1 authorization-code flow with PKCE and an owner-PIN approval page
 - Live auto-scrolling activity/error log panel with a Copy all logs button
 - Rotating diagnostic logs with Python tracebacks for unexpected tool, HTTP, GUI, and background-thread errors
+- Child-process library-path restoration for PyInstaller, preventing bundled OpenSSL libraries from breaking host utilities
 - Separate Cloudflare Tunnel connector and local MCP listener on 127.0.0.1:8766
 
-Remote desktop interaction currently targets an Xorg session. Ubuntu Wayland sessions are detected and reported rather than silently pretending input injection worked.
+Remote desktop interaction currently targets an Xorg session. Ubuntu Wayland sessions are detected and reported rather than silently pretending input injection worked. Admin commands use the system Polkit prompt; the MCP client never receives or stores the user's system password.
 
 ## Install
 Download the latest .deb release asset and install it:
@@ -42,7 +44,8 @@ The phone MCP remains at https://mcp.semanty.tech/mcp.
 All remote capabilities are disabled by default. Enable only the features needed:
 
 - Remote mouse, keyboard and screenshots: enables screen capture and GUI interaction.
-- Remote terminal: enables non-root shell commands. Privilege-escalation commands and several destructive command patterns are blocked.
+- Remote terminal: enables non-root shell commands. Privilege-escalation commands are not accepted through the normal shell path.
+- Remote admin commands: disabled by default. When enabled, each request first opens a local dialog showing the exact command; approving it then triggers a system Polkit authentication prompt. The command is not run if the local owner denies it, the prompt is cancelled, or the approval times out. `pc_run_command` also accepts explicit `sudo COMMAND` and `su -c 'COMMAND'` forms through this same guarded flow.
 - Remote Home-folder listing and reads: enables listing and UTF-8 reads inside Home.
 - Remote text-file writes: allows UTF-8 text writes inside the current user's Home directory. Reads and listing are also confined to Home.
 
