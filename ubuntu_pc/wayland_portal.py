@@ -7,13 +7,14 @@ from __future__ import annotations
 
 import asyncio
 import shutil
+import secrets
 import threading
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
-from dbus_next import BusType, Variant
+from dbus_next import BusType, MessageType, Variant
 from dbus_next.aio import MessageBus
 
 SERVICE = "org.freedesktop.portal.Desktop"
@@ -101,7 +102,52 @@ class WaylandPortal:
         self._screencast = obj.get_interface(SCREENCAST)
         self._screenshot = obj.get_interface(SCREENSHOT)
 
+    async def _portal_request(self, method, *args):
+        """Subscribe before calling the portal, avoiding fast-response signal races."""
+        if not args or not isinstance(args[-1], dict):
+            raise TypeError("Portal request must end with an options dictionary.")
+        options = dict(args[-1])
+        token = "semanty_" + secrets.token_hex(12)
+        options["handle_token"] = Variant("s", token)
+        call_args = (*args[:-1], options)
+
+        sender = (self._bus.unique_name or "").lstrip(":").replace(".", "_")
+        expected_path = f"/org/freedesktop/portal/desktop/request/{sender}/{token}"
+        loop = asyncio.get_running_loop()
+        response_future = loop.create_future()
+
+        def on_message(message):
+            if (
+                message.message_type == MessageType.SIGNAL
+                and message.path == expected_path
+                and message.interface == REQUEST
+                and message.member == "Response"
+            ):
+                if not response_future.done():
+                    response, results = message.body
+                    response_future.set_result((int(response), _plain(results)))
+                return True
+            return False
+
+        self._bus.add_message_handler(on_message)
+        try:
+            actual_path = await method(*call_args)
+            if actual_path != expected_path:
+                # Compatibility fallback for older portals that ignore handle_token.
+                self._bus.remove_message_handler(on_message)
+                return await self._request(actual_path)
+            response, results = await asyncio.wait_for(response_future, timeout=150)
+        finally:
+            self._bus.remove_message_handler(on_message)
+
+        if response != 0:
+            if response == 1:
+                raise PermissionError("Wayland desktop access was cancelled in the GNOME permission dialog.")
+            raise RuntimeError(f"GNOME portal request failed (response {response}).")
+        return results
+
     async def _request(self, request_path: str):
+        """Fallback for older portals without predictable request handles."""
         intro = await self._bus.introspect(SERVICE, request_path)
         obj = self._bus.get_proxy_object(SERVICE, request_path, intro)
         iface = obj.get_interface(REQUEST)
@@ -128,23 +174,23 @@ class WaylandPortal:
         if self._session_path:
             return
 
-        request_path = await self._remote.call_create_session({})
-        created = await self._request(request_path)
+        created = await self._portal_request(self._remote.call_create_session, {})
         session_path = created.get("session_handle")
         if not session_path:
             raise RuntimeError("GNOME did not return a remote desktop session.")
 
         # Request only keyboard + pointer. Permission lasts only while this
         # agent process is alive; it is not persisted across restarts.
-        request_path = await self._remote.call_select_devices(
+        await self._portal_request(
+            self._remote.call_select_devices,
             session_path,
             {"types": Variant("u", 3), "persist_mode": Variant("u", 1)},
         )
-        await self._request(request_path)
 
         # A monitor stream supplies the compositor's logical coordinate space
         # for absolute pointer events. Actual pixels come from Screenshot().
-        request_path = await self._screencast.call_select_sources(
+        await self._portal_request(
+            self._screencast.call_select_sources,
             session_path,
             {
                 "types": Variant("u", 1),  # MONITOR
@@ -152,10 +198,8 @@ class WaylandPortal:
                 "cursor_mode": Variant("u", 2),  # embedded cursor
             },
         )
-        await self._request(request_path)
 
-        request_path = await self._remote.call_start(session_path, "", {})
-        started = await self._request(request_path)
+        started = await self._portal_request(self._remote.call_start, session_path, "", {})
         self._devices = int(started.get("devices", 0))
         if (self._devices & 3) != 3:
             raise PermissionError("GNOME did not grant both keyboard and pointer access.")
@@ -188,7 +232,8 @@ class WaylandPortal:
 
     async def _screenshot(self, destination: str):
         await self._connect()
-        request_path = await self._screenshot.call_screenshot(
+        result = await self._portal_request(
+            self._screenshot.call_screenshot,
             "",
             {
                 "interactive": Variant("b", False),
@@ -196,7 +241,6 @@ class WaylandPortal:
                 "target": Variant("u", 1),  # entire screen
             },
         )
-        result = await self._request(request_path)
         uri = result.get("uri")
         if not uri:
             raise RuntimeError("GNOME screenshot portal did not return an image URI.")
