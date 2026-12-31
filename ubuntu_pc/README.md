@@ -25,14 +25,14 @@ Launch Semanty PC Agent from the Ubuntu application menu.
 ## Cloudflare setup
 Use a dedicated tunnel for this computer. Do not reuse the phone tunnel connector: the phone and PC have different local origins, and separate tunnels avoid sending a request to a connector that cannot reach the other device's localhost.
 
-1. In Cloudflare Zero Trust, create a tunnel named ubuntu-pc.
-2. Add a public hostname such as pc.semanty.tech.
-3. Set its service to http://localhost:8766.
-4. Copy the tunnel token and paste it into the app.
+1. Use the dedicated Cloudflare tunnel named `ubuntu-pc-mcp` (already created; do not create another one).
+2. Add a public hostname such as pc-mcp.semanty.tech.
+3. Its service must be `http://127.0.0.1:8766` (already corrected in the tunnel configuration).
+4. Rotate the exposed tunnel token in Cloudflare, then copy the new token and paste it into the app. Never reuse the token previously shared in chat.
 5. Set the public hostname to the exact hostname configured in Cloudflare.
 6. Set an owner PIN of at least six characters, then click Save settings.
 7. Click Start MCP + Tunnel.
-8. Add https://pc.semanty.tech/mcp as a remote MCP connection. The first connection opens an approval page; enter the local owner PIN.
+8. Add https://pc-mcp.semanty.tech/mcp as a remote MCP connection. The first connection opens an approval page; enter the local owner PIN.
 
 The phone MCP remains at https://mcp.semanty.tech/mcp.
 
@@ -48,7 +48,7 @@ The owner PIN is stored as a salted PBKDF2-HMAC-SHA256 hash. OAuth access and re
 
 ## Local endpoints
 - Health: http://127.0.0.1:8766/health
-- MCP: https://pc.semanty.tech/mcp
+- MCP: https://pc-mcp.semanty.tech/mcp
 - Logs: ~/.config/semanty-pc-agent/agent.log
 
 The server binds only to loopback. Cloudflare Tunnel is the only intended remote ingress.
