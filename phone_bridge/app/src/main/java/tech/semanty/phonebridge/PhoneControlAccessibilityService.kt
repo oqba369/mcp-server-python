@@ -97,13 +97,14 @@ class PhoneControlAccessibilityService : AccessibilityService() {
         val out = StringBuilder()
 
         fun visit(node: AccessibilityNodeInfo, depth: Int) {
-            if (depth > 12 || out.length > 18000) return
+            if (depth > 32 || out.length > 38000) return
             val indent = "  ".repeat(depth)
             val cls = node.className?.toString()?.substringAfterLast('.') ?: "View"
             val text = if (node.isPassword) "[password field]"
                 else (node.text ?: node.contentDescription)?.toString()?.replace("\\n", " ")?.take(180)
 
             out.append(indent).append(cls)
+            node.viewIdResourceName?.substringAfterLast('/')?.takeIf { it.isNotBlank() }?.let { out.append(" id=\"").append(it).append("\"") }
             if (!text.isNullOrBlank()) out.append(" text=\"").append(text.replace("\"", "'")).append("\"")
             val bounds = Rect()
             node.getBoundsInScreen(bounds)
@@ -114,6 +115,6 @@ class PhoneControlAccessibilityService : AccessibilityService() {
         }
 
         visit(root, 0)
-        return out.toString().take(20000)
+        return out.toString().take(40000)
     }
 }
