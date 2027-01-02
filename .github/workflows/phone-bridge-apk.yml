@@ -2,7 +2,7 @@
 name: Phone MCP - Cloudflare Tunnel APK
 on:
  push:
-  branches: [feature/openai-secure-mcp-tunnel-android, feature/phone-control-root-tools, feature/phone-bridge-auto-reconnect-221]
+  branches: [feature/openai-secure-mcp-tunnel-android, feature/phone-control-root-tools, feature/phone-bridge-auto-reconnect-221, feature/deepseek-visible-text-reader]
   paths: ['phone_bridge/**', '.github/workflows/phone-bridge-apk.yml']
  workflow_dispatch:
 jobs:
